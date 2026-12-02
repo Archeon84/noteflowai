@@ -38,6 +38,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -246,6 +247,7 @@ private fun MetricRow(label: String, value: String, accent: Boolean = false) {
 
 @Composable
 private fun PipelineHealthCard(s: EvaluationStatsService.EvaluationSnapshot) {
+    val locale = LocalLocale.current.platformLocale
     SectionCard(stringResource(R.string.evaluation_section_pipeline)) {
         MetricRow(
             stringResource(R.string.evaluation_pipeline_total),
@@ -253,7 +255,7 @@ private fun PipelineHealthCard(s: EvaluationStatsService.EvaluationSnapshot) {
         )
         MetricRow(
             stringResource(R.string.evaluation_pipeline_completion_rate),
-            String.format(Locale.getDefault(), "%.0f%%", s.pipelineCompletionRate * 100f)
+            String.format(locale, "%.0f%%", s.pipelineCompletionRate * 100f)
         )
         MetricRow(stringResource(R.string.evaluation_pipeline_completed), s.pipelineCompleted.toString())
         MetricRow(
@@ -270,7 +272,7 @@ private fun PipelineHealthCard(s: EvaluationStatsService.EvaluationSnapshot) {
         MetricRow(stringResource(R.string.evaluation_pipeline_cancelled), s.pipelineCancelled.toString())
         MetricRow(
             stringResource(R.string.evaluation_pipeline_avg_attempts),
-            String.format(Locale.getDefault(), "%.2f", s.pipelineAvgAttempts)
+            String.format(locale, "%.2f", s.pipelineAvgAttempts)
         )
         MetricRow(
             stringResource(R.string.evaluation_pipeline_retried),
@@ -286,10 +288,11 @@ private fun PipelineHealthCard(s: EvaluationStatsService.EvaluationSnapshot) {
 
 @Composable
 private fun CitationValidityCard(s: EvaluationStatsService.EvaluationSnapshot) {
+    val locale = LocalLocale.current.platformLocale
     SectionCard(stringResource(R.string.evaluation_section_citations)) {
         MetricRow(
             stringResource(R.string.evaluation_citation_validity_rate),
-            String.format(Locale.getDefault(), "%.0f%%", s.citationValidityRate * 100f)
+            String.format(locale, "%.0f%%", s.citationValidityRate * 100f)
         )
         MetricRow(stringResource(R.string.evaluation_citation_total), s.citationTotal.toString())
         MetricRow(stringResource(R.string.evaluation_citation_validated), s.citationValidated.toString())
@@ -312,7 +315,7 @@ private fun CitationValidityCard(s: EvaluationStatsService.EvaluationSnapshot) {
                 s.citationByLocationType.entries.sortedByDescending { it.value }
             }
             sortedCitations.forEach { (location, count) ->
-                MetricRow(location.replace("_", " ").lowercase(Locale.getDefault()), count.toString())
+                MetricRow(location.replace("_", " ").lowercase(locale), count.toString())
             }
         }
     }
@@ -320,10 +323,11 @@ private fun CitationValidityCard(s: EvaluationStatsService.EvaluationSnapshot) {
 
 @Composable
 private fun ExtractionPrecisionCard(s: EvaluationStatsService.EvaluationSnapshot) {
+    val locale = LocalLocale.current.platformLocale
     SectionCard(stringResource(R.string.evaluation_section_extraction)) {
         MetricRow(
             stringResource(R.string.evaluation_review_confirmation_rate),
-            String.format(Locale.getDefault(), "%.0f%%", s.reviewConfirmationRate * 100f)
+            String.format(locale, "%.0f%%", s.reviewConfirmationRate * 100f)
         )
         MetricRow(stringResource(R.string.evaluation_review_pending), s.reviewPending.toString())
         MetricRow(stringResource(R.string.evaluation_review_accepted), s.reviewAccepted.toString())

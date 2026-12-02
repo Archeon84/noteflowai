@@ -8,11 +8,13 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.camera.core.AspectRatio
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
@@ -33,12 +35,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewModelScope
 import com.google.mlkit.common.model.DownloadConditions
 import com.google.mlkit.nl.translate.TranslateLanguage
@@ -72,6 +75,7 @@ private const val TAG = "ScanScreen"
 @Composable
 fun ScanScreen(viewModel: MainViewModel) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     var extractedText by remember { mutableStateOf("") }
@@ -82,6 +86,9 @@ fun ScanScreen(viewModel: MainViewModel) {
     var showLangPicker by remember { mutableStateOf(false) }
     var showFullText by remember { mutableStateOf(false) }
     var cameraError by remember { mutableStateOf<String?>(null) }
+    var boundCamera by remember { mutableStateOf<Camera?>(null) }
+    var hasFlashUnit by remember { mutableStateOf(false) }
+    var torchEnabled by remember { mutableStateOf(false) }
 
     fun isExtractedTextValid(text: String): Boolean {
         return text.isNotBlank() &&
@@ -106,9 +113,15 @@ fun ScanScreen(viewModel: MainViewModel) {
         }
     }
 
-    val imageCapture = remember {
+    val resolutionSelector = remember {
+        ResolutionSelector.Builder()
+            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+            .build()
+    }
+
+    val imageCapture = remember(resolutionSelector) {
         ImageCapture.Builder()
-            .setTargetAspectRatio(AspectRatio.RATIO_4_3)
+            .setResolutionSelector(resolutionSelector)
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
             .build()
     }
@@ -118,7 +131,7 @@ fun ScanScreen(viewModel: MainViewModel) {
     ) { uri ->
         uri?.let {
             isProcessing = true
-            processingStatus = context.getString(R.string.scan_extracting_text)
+            processingStatus = resources.getString(R.string.scan_extracting_text)
             extractAndTranslate(context, it, selectedLanguage, viewModel,
                 onProgress = onScanProgress,
                 onResult = onScanResult
@@ -142,7 +155,7 @@ fun ScanScreen(viewModel: MainViewModel) {
     ) { granted ->
         cameraGranted = granted
         if (!granted) {
-            scope.launch { scanSnackbarHost.showSnackbar(context.getString(R.string.scan_camera_denied)) }
+            scope.launch { scanSnackbarHost.showSnackbar(resources.getString(R.string.scan_camera_denied)) }
         }
     }
 
@@ -198,6 +211,8 @@ fun ScanScreen(viewModel: MainViewModel) {
             if (cameraGranted) {
                 DisposableEffect(lifecycleOwner) {
                     onDispose {
+                        torchEnabled = false
+                        boundCamera = null
                         runCatching {
                             ProcessCameraProvider.getInstance(context).get().unbindAll()
                         }
@@ -220,26 +235,56 @@ fun ScanScreen(viewModel: MainViewModel) {
                                 cameraProviderFuture.addListener({
                                     val cameraProvider = cameraProviderFuture.get()
                                     val preview = Preview.Builder()
-                                        .setTargetAspectRatio(AspectRatio.RATIO_4_3)
+                                        .setResolutionSelector(resolutionSelector)
                                         .build().also {
                                         it.setSurfaceProvider(previewView.surfaceProvider)
                                     }
                                     try {
                                         cameraProvider.unbindAll()
-                                        cameraProvider.bindToLifecycle(
+                                        val camera = cameraProvider.bindToLifecycle(
                                             lifecycleOwner,
                                             CameraSelector.DEFAULT_BACK_CAMERA,
                                             preview,
                                             imageCapture
                                         )
+                                        boundCamera = camera
+                                        hasFlashUnit = camera.cameraInfo.hasFlashUnit()
+                                        // Enable CameraX low-light boost automatically when supported (CameraX 1.5+)
+                                        if (camera.cameraInfo.isLowLightBoostSupported) {
+                                            camera.cameraControl.enableLowLightBoostAsync(true)
+                                        }
                                     } catch (e: Exception) {
-                                        cameraError = context.getString(R.string.scan_camera_error)
+                                        cameraError = resources.getString(R.string.scan_camera_error)
                                     }
                                 }, ContextCompat.getMainExecutor(ctx))
                             }
                         },
                         modifier = Modifier.fillMaxSize().semantics { contentDescription = cameraDesc }
                     )
+                    if (hasFlashUnit) {
+                        IconButton(
+                            onClick = {
+                                val next = !torchEnabled
+                                torchEnabled = next
+                                boundCamera?.cameraControl?.enableTorch(next)
+                            },
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(AppSpacing.sm)
+                                .background(
+                                    Color.Black.copy(alpha = 0.45f),
+                                    AppRadius.full
+                                )
+                        ) {
+                            Icon(
+                                imageVector = if (torchEnabled) Icons.Default.FlashOn else Icons.Default.FlashOff,
+                                contentDescription = stringResource(
+                                    if (torchEnabled) R.string.scan_torch_off else R.string.scan_torch_on
+                                ),
+                                tint = if (torchEnabled) MaterialTheme.colorScheme.primary else Color.White
+                            )
+                        }
+                    }
                     Canvas(Modifier.matchParentSize()) {
                         val len = 28.dp.toPx()
                         val stroke = 4.dp.toPx()
@@ -313,7 +358,7 @@ fun ScanScreen(viewModel: MainViewModel) {
                         lastScanRedo = redo
                         redo()
                         isProcessing = true
-                        processingStatus = context.getString(R.string.scan_extracting_text)
+                        processingStatus = resources.getString(R.string.scan_extracting_text)
                     },
                         enabled = !isProcessing,
                         modifier = Modifier.weight(1f)
@@ -408,7 +453,7 @@ fun ScanScreen(viewModel: MainViewModel) {
                                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                                 val clip = android.content.ClipData.newPlainText("OCR Text", extractedText)
                                 clipboard.setPrimaryClip(clip)
-                                scope.launch { scanSnackbarHost.showSnackbar(context.getString(R.string.scan_copied_toast)) }
+                                scope.launch { scanSnackbarHost.showSnackbar(resources.getString(R.string.scan_copied_toast)) }
                             },
                             modifier = Modifier.weight(1f)
                         ) {
@@ -423,8 +468,8 @@ fun ScanScreen(viewModel: MainViewModel) {
                                 viewModel.saveOcrAsNote("Scan_$dateStr.txt", saved)
                                 scope.launch {
                                     val result = scanSnackbarHost.showSnackbar(
-                                        message = context.getString(R.string.scan_saved_toast),
-                                        actionLabel = context.getString(R.string.scan_keep_result),
+                                        message = resources.getString(R.string.scan_saved_toast),
+                                        actionLabel = resources.getString(R.string.scan_keep_result),
                                         duration = SnackbarDuration.Short
                                     )
                                     if (result == SnackbarResult.ActionPerformed) {

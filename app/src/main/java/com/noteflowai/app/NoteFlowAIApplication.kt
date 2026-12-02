@@ -20,6 +20,15 @@ class NoteFlowAIApplication : Application() {
     override fun onCreate() {
         super.onCreate()
 
+        // Enforce anti-tamper signature verification
+        com.noteflowai.app.security.AppSignatureVerifier.enforceIntegrityOrExit(this)
+
+        // Runtime environment security scan (Frida, unauthorized tracers, virtual spaces)
+        if (!BuildConfig.DEBUG && com.noteflowai.app.security.SecurityDetector.isCompromised(this)) {
+            android.os.Process.killProcess(android.os.Process.myPid())
+            kotlin.system.exitProcess(0)
+        }
+
         // Initialize standard notification channels early in the app lifecycle
         NotificationHelper.createAllNotificationChannels(this)
 
@@ -54,7 +63,9 @@ class NoteFlowAIApplication : Application() {
                     pw.println("OS: ${Build.MANUFACTURER} ${Build.MODEL} / API ${Build.VERSION.SDK_INT}")
                     pw.println("Time: ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())}")
                     pw.println()
-                    throwable.printStackTrace(pw)
+                    val sw = java.io.StringWriter()
+                    throwable.printStackTrace(PrintWriter(sw))
+                    pw.print(com.noteflowai.app.util.SafeLogger.redact(sw.toString()))
                 }
             } catch (_: Exception) {
             }

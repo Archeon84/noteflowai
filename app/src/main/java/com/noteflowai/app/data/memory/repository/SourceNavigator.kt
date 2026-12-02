@@ -121,11 +121,18 @@ class SourceNavigator(private val context: Context) {
     }
 
     /**
-     * Open a URL in the system browser.
+     * Open a URL in the system browser. Restricts scheme to http/https with a non-blank host
+     * to prevent launching arbitrary intent://, file://, or content:// URIs.
      */
     fun openExternalUrl(url: String) {
         try {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            val uri = Uri.parse(url.trim())
+            val scheme = uri.scheme?.lowercase()
+            if (scheme !in setOf("http", "https") || uri.host.isNullOrBlank()) {
+                Log.w(TAG, "Rejected unsafe external URL scheme: ${url.take(40)}")
+                return
+            }
+            val intent = Intent(Intent.ACTION_VIEW, uri)
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(intent)
         } catch (e: Exception) {

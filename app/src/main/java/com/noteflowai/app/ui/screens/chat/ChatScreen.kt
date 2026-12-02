@@ -60,6 +60,7 @@ import com.noteflowai.app.viewmodel.MainViewModel
 import kotlinx.coroutines.launch
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import com.noteflowai.app.R
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -107,6 +108,7 @@ fun ChatScreen(
     var inputText by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
     val context = LocalContext.current
+    val resources = LocalResources.current
     val visibleMessages by remember { derivedStateOf { messages.filter { it.role != "system" } } }
     // Pre-compute effective messages outside items{} to avoid recomposing ALL items on each streaming token.
     // Only the last assistant message needs the streaming content injected.
@@ -158,7 +160,7 @@ fun ChatScreen(
                 currentAttachmentType = detected.type
                 currentAttachmentName = detected.fileName
             } else {
-                Toast.makeText(context, context.getString(R.string.chat_unsupported_file), Toast.LENGTH_LONG).show()
+                Toast.makeText(context, resources.getString(R.string.chat_unsupported_file), Toast.LENGTH_LONG).show()
                 currentAttachmentUri = null
                 currentAttachmentType = null
                 currentAttachmentName = null
@@ -277,11 +279,11 @@ fun ChatScreen(
                             onClick = {
                                 if (isLocalActive) {
                                     viewModel.switchToCloudAi { restoredProvider ->
-                                        Toast.makeText(context, context.getString(R.string.chat_switched_to_cloud, restoredProvider), Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(context, resources.getString(R.string.chat_switched_to_cloud, restoredProvider), Toast.LENGTH_SHORT).show()
                                     }
                                 } else {
                                     viewModel.switchToLocalAi { localModel ->
-                                        Toast.makeText(context, context.getString(R.string.chat_switched_to_local, localModel), Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(context, resources.getString(R.string.chat_switched_to_local, localModel), Toast.LENGTH_SHORT).show()
                                     }
                                 }
                             },
@@ -385,11 +387,11 @@ fun ChatScreen(
                         ChatEmptyHero(
                             onSuggestion = { suggestion ->
                                 if (isLocalBusy) {
-                                    Toast.makeText(context, context.getString(R.string.chat_local_model_loading_toast), Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, resources.getString(R.string.chat_local_model_loading_toast), Toast.LENGTH_SHORT).show()
                                     return@ChatEmptyHero
                                 }
                                 if (isLocalActive && !isLocalReady) {
-                                    Toast.makeText(context, context.getString(R.string.chat_local_model_not_ready), Toast.LENGTH_LONG).show()
+                                    Toast.makeText(context, resources.getString(R.string.chat_local_model_not_ready), Toast.LENGTH_LONG).show()
                                     return@ChatEmptyHero
                                 }
                                 viewModel.sendChatMessage(suggestion, currentAttachmentUri, currentAttachmentType, currentAttachmentName)
@@ -465,7 +467,7 @@ fun ChatScreen(
                                 onSpeak = { text ->
                                     if (!viewModel.speakAiResponse(text)) {
                                         scope.launch {
-                                            snackbarHostState.showSnackbar(context.getString(R.string.chat_tts_disabled_hint))
+                                            snackbarHostState.showSnackbar(resources.getString(R.string.chat_tts_disabled_hint))
                                         }
                                     }
                                 },
@@ -712,11 +714,11 @@ fun ChatScreen(
                                     IconButton(
                                         onClick = {
                                             if (isLocalBusy) {
-                                                Toast.makeText(context, context.getString(R.string.chat_local_model_loading_toast), Toast.LENGTH_SHORT).show()
+                                                Toast.makeText(context, resources.getString(R.string.chat_local_model_loading_toast), Toast.LENGTH_SHORT).show()
                                                 return@IconButton
                                             }
                                             if (isLocalActive && !isLocalReady) {
-                                                Toast.makeText(context, context.getString(R.string.chat_local_model_not_ready), Toast.LENGTH_LONG).show()
+                                                Toast.makeText(context, resources.getString(R.string.chat_local_model_not_ready), Toast.LENGTH_LONG).show()
                                                 return@IconButton
                                             }
                                             if (inputText.isNotBlank() || currentAttachmentUri != null) {
@@ -1031,6 +1033,7 @@ fun AiConfigDialog(
     val presets by viewModel.aiPresets.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val resources = LocalResources.current
 
     // Local LLM observation
     val downloadedModels by viewModel.downloadedLocalModels.collectAsStateWithLifecycle()
@@ -1446,13 +1449,13 @@ fun AiConfigDialog(
                             onClick = {
                                 scope.launch {
                                     testingConnection = true
-                                    testResult = context.getString(R.string.config_status_connecting)
+                                    testResult = resources.getString(R.string.config_status_connecting)
                                     try {
                                         val models = viewModel.testAiConnection(tempBaseUrl, tempProvider, tempApiKey)
                                         availableModels = models
-                                        testResult = context.getString(R.string.config_status_success)
+                                        testResult = resources.getString(R.string.config_status_success)
                                     } catch (e: Exception) {
-                                        testResult = context.getString(R.string.config_status_error)
+                                        testResult = resources.getString(R.string.config_status_error)
                                     } finally {
                                         testingConnection = false
                                     }

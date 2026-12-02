@@ -4,14 +4,21 @@ package com.noteflowai.app.data
 
 import android.content.Context
 import android.content.Intent
+import android.content.IntentSender
+import android.content.SharedPreferences
 import android.util.Log
-import com.google.android.gms.auth.api.signin.GoogleSignIn
-import com.google.android.gms.auth.api.signin.GoogleSignInClient
-import com.google.android.gms.auth.api.signin.GoogleSignInOptions
-import com.google.android.gms.common.api.Scope
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
+import com.google.android.gms.auth.api.identity.AuthorizationClient
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.AuthorizationResult
+import com.google.android.gms.auth.api.identity.ClearTokenRequest
+import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.ApiException
-import com.google.api.client.googleapis.extensions.android.gms.auth.GoogleAccountCredential
+import com.google.android.gms.common.api.Scope
+import com.google.android.gms.tasks.Tasks
 import com.google.api.client.http.FileContent
+import com.google.api.client.http.HttpRequestInitializer
 import com.google.api.client.http.javanet.NetHttpTransport
 import com.google.api.client.json.gson.GsonFactory
 import com.google.api.services.drive.Drive
@@ -21,7 +28,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
-import java.util.Collections
 
 class GoogleDriveManager(private val context: Context) {
 
@@ -30,24 +36,77 @@ class GoogleDriveManager(private val context: Context) {
         private const val BACKUP_FOLDER_NAME = "NoteFlowAI_Backups"
         private const val MIME_TYPE_ZIP = "application/zip"
         private const val PREFS_NAME = "google_drive_prefs"
+        private const val SECURE_TOKEN_PREFS_NAME = "google_drive_secure_prefs"
         private const val KEY_ACCOUNT_EMAIL = "account_email"
+        private const val KEY_AUTHORIZED = "drive_authorized"
+        private const val KEY_LAST_ACCESS_TOKEN = "last_access_token"
+        private const val DRIVE_API_ORIGIN = "https://www.googleapis.com/"
+    }
+
+    private val secureTokenPrefs: SharedPreferences by lazy {
+        try {
+            val masterKey = MasterKey.Builder(context)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            EncryptedSharedPreferences.create(
+                context,
+                SECURE_TOKEN_PREFS_NAME,
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+        } catch (e: Exception) {
+            if (!com.noteflowai.app.security.AppSignatureVerifier.isTestEnvironment()) {
+                throw IllegalStateException("Android KeyStore unavailable for Drive token storage", e)
+            }
+            context.getSharedPreferences("${SECURE_TOKEN_PREFS_NAME}_fallback", Context.MODE_PRIVATE)
+        }
     }
 
     private val gsonFactory = GsonFactory.getDefaultInstance()
     private val httpTransport = NetHttpTransport()
+    private val authorizationClient: AuthorizationClient by lazy {
+        Identity.getAuthorizationClient(context)
+    }
 
-    private val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
-        .requestEmail()
-        .requestScopes(Scope(DriveScopes.DRIVE_FILE))
-        .build()
+    @Volatile
+    private var cachedAccessToken: String? = null
 
-    private var googleSignInClient: GoogleSignInClient = GoogleSignIn.getClient(context, gso)
+    private fun buildAuthorizationRequest(): AuthorizationRequest =
+        AuthorizationRequest.builder()
+            .setRequestedScopes(listOf(Scope(DriveScopes.DRIVE_FILE)))
+            .build()
 
-    fun getSignInIntent(): Intent = googleSignInClient.signInIntent
+    sealed class AuthFlowOutcome {
+        data object Authorized : AuthFlowOutcome()
+        data class NeedsResolution(val intentSender: IntentSender) : AuthFlowOutcome()
+        data class Failed(val message: String) : AuthFlowOutcome()
+    }
+
+    suspend fun requestAuthorization(): AuthFlowOutcome = withContext(Dispatchers.IO) {
+        try {
+            NetworkModule.requireNetworkAllowed(DRIVE_API_ORIGIN)
+            val result = Tasks.await(authorizationClient.authorize(buildAuthorizationRequest()))
+            if (result.hasResolution()) {
+                val pendingIntent = result.pendingIntent
+                    ?: return@withContext AuthFlowOutcome.Failed("Missing authorization consent intent")
+                AuthFlowOutcome.NeedsResolution(pendingIntent.intentSender)
+            } else {
+                persistAuthorizedResult(result)
+                AuthFlowOutcome.Authorized
+            }
+        } catch (e: com.noteflowai.app.data.network.LocalOnlyBlockedException) {
+            AuthFlowOutcome.Failed("Blocked by Local-Only Mode: Google sign-in disabled.")
+        } catch (e: Exception) {
+            Log.e(TAG, "Google Drive authorization failed", e)
+            AuthFlowOutcome.Failed("Authorization failed: ${e.message}")
+        }
+    }
 
     fun isSignedIn(): Boolean {
-        val account = GoogleSignIn.getLastSignedInAccount(context)
-        return account != null
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_AUTHORIZED, false) ||
+            !prefs.getString(KEY_ACCOUNT_EMAIL, null).isNullOrBlank()
     }
 
     fun getSignedInEmail(): String? {
@@ -56,39 +115,84 @@ class GoogleDriveManager(private val context: Context) {
     }
 
     fun handleSignInResult(data: Intent?): Boolean {
-        val task = GoogleSignIn.getSignedInAccountFromIntent(data)
+        if (data == null) return false
         return try {
-            val account = task.getResult(ApiException::class.java)
-            if (account != null && account.email != null) {
-                val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                prefs.edit().putString(KEY_ACCOUNT_EMAIL, account.email).apply()
-                Log.i(TAG, "Google Drive sign-in succeeded")
-                true
-            } else {
-                Log.w(TAG, "Sign-in succeeded but no account")
-                false
-            }
+            val result = authorizationClient.getAuthorizationResultFromIntent(data)
+            persistAuthorizedResult(result)
+            Log.i(TAG, "Google Drive authorization succeeded")
+            true
         } catch (e: ApiException) {
-            Log.e(TAG, "Sign-in failed: ${e.statusCode}", e)
+            Log.e(TAG, "Authorization failed: ${e.statusCode}", e)
+            false
+        } catch (e: Exception) {
+            Log.e(TAG, "Authorization handling failed", e)
             false
         }
     }
 
+    private fun persistAuthorizedResult(result: AuthorizationResult) {
+        val token = result.accessToken
+        cachedAccessToken = token
+        if (!token.isNullOrBlank()) {
+            secureTokenPrefs.edit().putString(KEY_LAST_ACCESS_TOKEN, token).apply()
+        }
+        val email = try {
+            result.toGoogleSignInAccount()?.email
+        } catch (_: Throwable) {
+            null
+        }
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().apply {
+            putBoolean(KEY_AUTHORIZED, true)
+            if (!email.isNullOrBlank()) {
+                putString(KEY_ACCOUNT_EMAIL, email)
+            }
+        }.apply()
+    }
+
     fun signOut() {
-        googleSignInClient.signOut()
+        val tokenToClear = cachedAccessToken ?: secureTokenPrefs.getString(KEY_LAST_ACCESS_TOKEN, null)
+        cachedAccessToken = null
+        secureTokenPrefs.edit().remove(KEY_LAST_ACCESS_TOKEN).apply()
+        if (!tokenToClear.isNullOrBlank()) {
+            try {
+                authorizationClient.clearToken(
+                    ClearTokenRequest.builder().setToken(tokenToClear).build()
+                )
+            } catch (_: Exception) {}
+        }
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit().remove(KEY_ACCOUNT_EMAIL).apply()
+            .edit()
+            .remove(KEY_ACCOUNT_EMAIL)
+            .remove(KEY_AUTHORIZED)
+            .apply()
     }
 
     private fun getDriveService(): Drive? {
-        val account = GoogleSignIn.getLastSignedInAccount(context) ?: return null
+        NetworkModule.requireNetworkAllowed(DRIVE_API_ORIGIN)
+        if (!isSignedIn()) return null
 
-        val credential = GoogleAccountCredential.usingOAuth2(
-            context, Collections.singleton(DriveScopes.DRIVE_FILE)
-        )
-        credential.selectedAccount = account.account ?: return null
+        val result = try {
+            Tasks.await(authorizationClient.authorize(buildAuthorizationRequest()))
+        } catch (e: Exception) {
+            Log.w(TAG, "Silent Drive token refresh failed: ${e.message}")
+            return null
+        }
 
-        return Drive.Builder(httpTransport, gsonFactory, credential)
+        if (result.hasResolution()) {
+            Log.w(TAG, "Drive authorization requires user consent again")
+            return null
+        }
+
+        val accessToken = result.accessToken ?: cachedAccessToken ?: return null
+        cachedAccessToken = accessToken
+        secureTokenPrefs.edit().putString(KEY_LAST_ACCESS_TOKEN, accessToken).apply()
+
+        val requestInitializer = HttpRequestInitializer { request ->
+            request.headers.authorization = "Bearer $accessToken"
+        }
+
+        return Drive.Builder(httpTransport, gsonFactory, requestInitializer)
             .setApplicationName("NoteFlowAI")
             .build()
     }
@@ -98,6 +202,7 @@ class GoogleDriveManager(private val context: Context) {
 
     suspend fun uploadBackup(backupFile: File): DriveResult = withContext(Dispatchers.IO) {
         try {
+            NetworkModule.requireNetworkAllowed(DRIVE_API_ORIGIN)
             val drive = getDriveService() ?: return@withContext DriveResult(false, "Not signed in to Google Drive")
 
             val folderId = findOrCreateFolder(drive)
@@ -121,6 +226,9 @@ class GoogleDriveManager(private val context: Context) {
 
             Log.i(TAG, "Uploaded backup: ${uploaded.name} (${uploaded.size} bytes)")
             DriveResult(true, "Uploaded to Google Drive: ${uploaded.name}")
+        } catch (e: com.noteflowai.app.data.network.LocalOnlyBlockedException) {
+            Log.w(TAG, "Upload blocked by Local-Only Mode")
+            DriveResult(false, "Blocked by Local-Only Mode: cloud upload disabled.")
         } catch (e: Exception) {
             Log.e(TAG, "Upload failed", e)
             DriveResult(false, "Upload failed: ${e.message}")
@@ -129,6 +237,7 @@ class GoogleDriveManager(private val context: Context) {
 
     suspend fun downloadLatestBackup(): DriveDownloadResult = withContext(Dispatchers.IO) {
         try {
+            NetworkModule.requireNetworkAllowed(DRIVE_API_ORIGIN)
             val drive = getDriveService() ?: return@withContext DriveDownloadResult(false, "Not signed in to Google Drive")
 
             val folderId = findOrCreateFolder(drive)
@@ -145,7 +254,7 @@ class GoogleDriveManager(private val context: Context) {
             }
 
             val latest = files[0]
-            val backupDir = File(context.getExternalFilesDir(null), "NoteFlowAI_Backup")
+            val backupDir = File(context.filesDir, "NoteFlowAI_Backup")
             backupDir.mkdirs()
             val safeFileName = (latest.name ?: "NoteFlowAI_Backup.zip")
                 .replace(Regex("[/\\\\]"), "_")
@@ -166,6 +275,9 @@ class GoogleDriveManager(private val context: Context) {
 
             Log.i(TAG, "Downloaded: $safeFileName (${latest.size} bytes)")
             DriveDownloadResult(true, "Downloaded from Google Drive: $safeFileName", destFile)
+        } catch (e: com.noteflowai.app.data.network.LocalOnlyBlockedException) {
+            Log.w(TAG, "Download blocked by Local-Only Mode")
+            DriveDownloadResult(false, "Blocked by Local-Only Mode: cloud download disabled.")
         } catch (e: Exception) {
             Log.e(TAG, "Download failed", e)
             DriveDownloadResult(false, "Download failed: ${e.message}")
@@ -195,8 +307,10 @@ class GoogleDriveManager(private val context: Context) {
     }
 
     private fun findFileByName(drive: Drive, name: String, folderId: String): DriveFile? {
+        val escapedName = name.replace("\\", "\\\\").replace("'", "\\'")
+        val escapedFolderId = folderId.replace("\\", "\\\\").replace("'", "\\'")
         return drive.files().list()
-            .setQ("'$folderId' in parents and name='$name' and trashed=false")
+            .setQ("'$escapedFolderId' in parents and name='$escapedName' and trashed=false")
             .setSpaces("drive")
             .setFields("files(id, name)")
             .execute()

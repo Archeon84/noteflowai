@@ -49,6 +49,10 @@ class BackupManager(private val context: Context) {
 
     companion object {
         const val MAGIC_HEADER = "NFENC01"
+        private const val MAX_SETTINGS_JSON_BYTES = 1024 * 1024 // 1 MB cap for settings.json
+        internal const val MAX_RESTORE_ENTRY_BYTES = 100L * 1024 * 1024 // 100 MB per restored entry
+        internal const val MAX_RESTORE_TOTAL_BYTES = 512L * 1024 * 1024 // 512 MB total restored archive cap
+        internal const val MAX_RESTORE_ENTRIES = 10_000
         private const val SALT_LENGTH_BYTES = 16
         private const val IV_LENGTH_BYTES = 12
         private const val KEY_LENGTH_BITS = 256
@@ -140,7 +144,7 @@ class BackupManager(private val context: Context) {
     ): BackupResult = withContext(Dispatchers.IO) {
         try {
             val dateStr = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
-            val backupDir = File(context.getExternalFilesDir(null), "NoteFlowAI_Backup")
+            val backupDir = File(context.filesDir, "NoteFlowAI_Backup")
             backupDir.mkdirs()
 
             val isEncrypted = !password.isNullOrBlank()
@@ -227,6 +231,27 @@ class BackupManager(private val context: Context) {
         chatRepository: ChatRepository,
         overwrite: Boolean = true,
         password: String? = null
+    ): BackupResult = restoreBackupBounded(
+        backupFile = backupFile,
+        settingsManager = settingsManager,
+        noteRepository = noteRepository,
+        recordingRepository = recordingRepository,
+        chatRepository = chatRepository,
+        overwrite = overwrite,
+        password = password
+    )
+
+    internal suspend fun restoreBackupBounded(
+        backupFile: File,
+        settingsManager: SettingsManager,
+        noteRepository: NoteRepository,
+        recordingRepository: RecordingRepository,
+        chatRepository: ChatRepository,
+        overwrite: Boolean = true,
+        password: String? = null,
+        maxEntryBytes: Long = MAX_RESTORE_ENTRY_BYTES,
+        maxTotalBytes: Long = MAX_RESTORE_TOTAL_BYTES,
+        maxEntries: Int = MAX_RESTORE_ENTRIES
     ): BackupResult = withContext(Dispatchers.IO) {
         try {
             if (!backupFile.exists()) {
@@ -269,47 +294,48 @@ class BackupManager(private val context: Context) {
             var recordingsRestored = 0
             var chatsRestored = 0
             var settingsRestored = false
+            var totalEntries = 0
+            var totalRestoredBytes = 0L
 
             try {
                 ZipInputStream(BufferedInputStream(FileInputStream(targetZipFile))).use { zis ->
                     var entry = zis.nextEntry
                     while (entry != null) {
+                        totalEntries++
+                        if (totalEntries > maxEntries) {
+                            throw IllegalArgumentException("Backup archive exceeds maximum entry count ($maxEntries)")
+                        }
                         val name = entry.name
 
-                        when {
-                            name == "settings.json" -> {
-                                val bytes = zis.readBytes()
-                                restoreSettings(String(bytes), settingsManager)
-                                settingsRestored = true
+                        if (name == "settings.json") {
+                            val bytes = readBoundedBytes(zis, MAX_SETTINGS_JSON_BYTES)
+                            totalRestoredBytes += bytes.size
+                            if (totalRestoredBytes > maxTotalBytes) {
+                                throw IllegalArgumentException("Backup archive exceeds maximum uncompressed size")
                             }
-                            name.startsWith("notes/") && !entry.isDirectory -> {
-                                val fileName = name.removePrefix("notes/")
-                                if (!isValidEntryFileName(fileName)) { zis.closeEntry(); entry = zis.nextEntry; continue }
-                                val destFile = File(notesDir, fileName)
-                                if (!isWithinDirectory(destFile, notesDir)) { zis.closeEntry(); entry = zis.nextEntry; continue }
-                                if (overwrite || !destFile.exists()) {
-                                    writeZipEntryTo(zis, destFile)
-                                    notesRestored++
-                                }
+                            restoreSettings(String(bytes), settingsManager)
+                            settingsRestored = true
+                        } else if (!entry.isDirectory) {
+                            val targetDir = when {
+                                name.startsWith("notes/") -> notesDir
+                                name.startsWith("recordings/") -> recordingsDir
+                                name.startsWith("chats/") -> chatsDir
+                                else -> null
                             }
-                            name.startsWith("recordings/") && !entry.isDirectory -> {
-                                val fileName = name.removePrefix("recordings/")
-                                if (!isValidEntryFileName(fileName)) { zis.closeEntry(); entry = zis.nextEntry; continue }
-                                val destFile = File(recordingsDir, fileName)
-                                if (!isWithinDirectory(destFile, recordingsDir)) { zis.closeEntry(); entry = zis.nextEntry; continue }
-                                if (overwrite || !destFile.exists()) {
-                                    writeZipEntryTo(zis, destFile)
-                                    recordingsRestored++
-                                }
-                            }
-                            name.startsWith("chats/") && !entry.isDirectory -> {
-                                val fileName = name.removePrefix("chats/")
-                                if (!isValidEntryFileName(fileName)) { zis.closeEntry(); entry = zis.nextEntry; continue }
-                                val destFile = File(chatsDir, fileName)
-                                if (!isWithinDirectory(destFile, chatsDir)) { zis.closeEntry(); entry = zis.nextEntry; continue }
-                                if (overwrite || !destFile.exists()) {
-                                    writeZipEntryTo(zis, destFile)
-                                    chatsRestored++
+                            if (targetDir != null) {
+                                val fileName = name.substringAfter('/')
+                                val destFile = File(targetDir, fileName)
+                                if (isValidEntryFileName(fileName) &&
+                                    isWithinDirectory(destFile, targetDir) &&
+                                    (overwrite || !destFile.exists())
+                                ) {
+                                    val remaining = (maxTotalBytes - totalRestoredBytes).coerceAtLeast(0L)
+                                    totalRestoredBytes += writeZipEntryTo(zis, destFile, minOf(maxEntryBytes, remaining))
+                                    when (targetDir) {
+                                        notesDir -> notesRestored++
+                                        recordingsDir -> recordingsRestored++
+                                        chatsDir -> chatsRestored++
+                                    }
                                 }
                             }
                         }
@@ -374,7 +400,7 @@ class BackupManager(private val context: Context) {
         return gson.toJson(map)
     }
 
-    private suspend fun restoreSettings(json: String, sm: SettingsManager) {
+    internal suspend fun restoreSettings(json: String, sm: SettingsManager) {
         try {
             @Suppress("UNCHECKED_CAST")
             val map = gson.fromJson(json, Map::class.java) as Map<String, Any>
@@ -386,31 +412,48 @@ class BackupManager(private val context: Context) {
             (map["app_theme"] as? String)?.let { sm.setAppTheme(it) }
             (map["app_font"] as? String)?.let { sm.setAppFont(it) }
             (map["is_online_mode"] as? Boolean)?.let { sm.setOnlineMode(it) }
-            (map["ai_provider"] as? String)?.let { provider ->
+            // Never overwrite endpoint URLs (ai_base_url, ai_search_api_url) or provider
+            // routing from an untrusted backup archive, as doing so would redirect the
+            // user's existing API keys and RAG note context to an attacker-chosen host.
+            if (map.containsKey("ai_model_name") || map.containsKey("ai_system_prompt") ||
+                map.containsKey("ai_temperature") || map.containsKey("ai_presence_penalty") ||
+                map.containsKey("ai_top_p") || map.containsKey("ai_context_tokens") ||
+                map.containsKey("ai_kv_cache")
+            ) {
                 sm.updateAiSettings(
-                    provider = provider,
+                    provider = sm.aiProvider.first(),
                     apiKey = sm.aiApiKeyBlocking,
-                    baseUrl = (map["ai_base_url"] as? String) ?: "",
-                    modelName = (map["ai_model_name"] as? String) ?: "",
-                    systemPrompt = (map["ai_system_prompt"] as? String) ?: "",
-                    temperature = (map["ai_temperature"] as? Double)?.toFloat() ?: 0.7f,
-                    presencePenalty = (map["ai_presence_penalty"] as? Double)?.toFloat() ?: 0.0f,
-                    topP = (map["ai_top_p"] as? Double)?.toFloat() ?: 1.0f,
-                    contextTokens = (map["ai_context_tokens"] as? Double)?.toInt() ?: 2048,
-                    useKvCache = (map["ai_kv_cache"] as? Boolean) ?: true
+                    baseUrl = sm.aiBaseUrl.first(),
+                    modelName = (map["ai_model_name"] as? String) ?: sm.aiModelName.first(),
+                    systemPrompt = (map["ai_system_prompt"] as? String) ?: sm.aiSystemPrompt.first(),
+                    temperature = (map["ai_temperature"] as? Double)?.toFloat() ?: sm.aiTemperature.first(),
+                    presencePenalty = (map["ai_presence_penalty"] as? Double)?.toFloat() ?: sm.aiPresencePenalty.first(),
+                    topP = (map["ai_top_p"] as? Double)?.toFloat() ?: sm.aiTopP.first(),
+                    contextTokens = (map["ai_context_tokens"] as? Double)?.toInt() ?: sm.aiContextTokens.first(),
+                    useKvCache = (map["ai_kv_cache"] as? Boolean) ?: sm.aiKvCache.first()
                 )
             }
             (map["ai_thinking_mode"] as? Boolean)?.let { sm.setAiThinkingMode(it) }
-            val wsEnabled = (map["ai_web_search_enabled"] as? Boolean) ?: false
-            val wsUrl = (map["ai_search_api_url"] as? String) ?: ""
-            val wsKey = sm.aiSearchApiKeyBlocking
-            if (wsEnabled || wsUrl.isNotBlank() || wsKey.isNotBlank()) {
-                sm.setAiSearchSettings(wsEnabled, wsUrl, wsKey)
-            }
             (map["ai_max_requests_per_min"] as? Double)?.toInt()?.let { sm.setAiMaxRequestsPerMin(it) }
         } catch (e: Exception) {
             SafeLogger.e("BackupManager", "Failed to restore settings", e)
         }
+    }
+
+    private fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val read = input.read(buf)
+            if (read == -1) break
+            total += read
+            if (total > maxBytes) {
+                throw IllegalArgumentException("settings.json exceeds maximum allowed size ($maxBytes bytes)")
+            }
+            out.write(buf, 0, read)
+        }
+        return out.toByteArray()
     }
 
     private fun putZipEntry(zos: ZipOutputStream, name: String, data: ByteArray) {
@@ -427,10 +470,30 @@ class BackupManager(private val context: Context) {
         zos.closeEntry()
     }
 
-    private fun writeZipEntryTo(zis: ZipInputStream, destFile: java.io.File) {
+    private fun writeZipEntryTo(
+        zis: ZipInputStream,
+        destFile: java.io.File,
+        maxBytes: Long
+    ): Long {
         destFile.parentFile?.mkdirs()
-        FileOutputStream(destFile).use { output ->
-            zis.copyTo(output, bufferSize = 8192)
+        var written = 0L
+        try {
+            FileOutputStream(destFile).use { output ->
+                val buf = ByteArray(8192)
+                while (true) {
+                    val read = zis.read(buf)
+                    if (read == -1) break
+                    written += read
+                    if (written > maxBytes) {
+                        throw IllegalArgumentException("Backup entry ${destFile.name} exceeds maximum allowed size ($maxBytes bytes)")
+                    }
+                    output.write(buf, 0, read)
+                }
+            }
+            return written
+        } catch (e: Exception) {
+            destFile.delete()
+            throw e
         }
     }
 }

@@ -798,11 +798,12 @@ class NllbTranslationManager(private val context: Context) {
 
     private fun getUrlSize(urlString: String): Long {
         return try {
-            val conn = URL(urlString).openConnection() as HttpURLConnection
-            conn.requestMethod = "HEAD"
-            conn.connectTimeout = 10000
-            conn.readTimeout = 10000
-            conn.instanceFollowRedirects = true
+            val conn = com.noteflowai.app.data.NetworkModule.openCheckedConnection(
+                urlString = urlString,
+                method = "HEAD",
+                connectTimeoutMs = 10000,
+                readTimeoutMs = 10000
+            )
             val responseCode = conn.responseCode
             val size = conn.contentLengthLong
             conn.disconnect()
@@ -820,13 +821,14 @@ class NllbTranslationManager(private val context: Context) {
         expectedSize: Long = -1L,
         onBytes: (Long) -> Unit
     ) {
-        val conn = URL(urlString).openConnection() as HttpURLConnection
-        conn.connectTimeout = 30000
-        // Large models (1GB+) over a slow CDN can take many minutes; do not
-        // let the socket idle-timeout kill an in-progress transfer.
-        conn.readTimeout = 0
-        conn.instanceFollowRedirects = true
-        conn.connect()
+        val conn = com.noteflowai.app.data.NetworkModule.openCheckedConnection(
+            urlString = urlString,
+            method = "GET",
+            connectTimeoutMs = 30000,
+            // Large models (1GB+) over a slow CDN can take many minutes; do not
+            // let the socket idle-timeout kill an in-progress transfer.
+            readTimeoutMs = 0
+        )
 
         val responseCode = conn.responseCode
         if (responseCode != HttpURLConnection.HTTP_OK) {

@@ -276,6 +276,19 @@ class SegmentEmbeddingService(
         }
     }
 
+    /**
+     * Clear all segment embeddings in memory and delete the persisted embeddings file.
+     */
+    suspend fun clearAll() = withContext(Dispatchers.IO) {
+        writeMutex.withLock {
+            embeddings.clear()
+            dimensions = 0
+            activeFingerprint = null
+            loaded = true
+            embeddingFile().delete()
+        }
+    }
+
     // ── Persistence (segment-scoped, mirroring EmbeddingIndex) ─────────
 
     private suspend fun ensureLoaded() {

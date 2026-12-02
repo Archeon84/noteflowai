@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -83,16 +84,13 @@ class DeepgramTtsManager(
          *  HTTP/2 streamed MP3 downloads get reset by network middleboxes (observed as "stream was
          *  reset: CANCEL"). HTTP/1.1 with chunked transfer avoids both. */
         private val sharedHttp1Client: OkHttpClient by lazy {
-            OkHttpClient.Builder()
-                .connectTimeout(30, TimeUnit.SECONDS)
-                .readTimeout(120, TimeUnit.SECONDS)
-                .writeTimeout(30, TimeUnit.SECONDS)
-                .protocols(listOf(Protocol.HTTP_1_1))
-                .apply {
-                    // Enforce Local-Only Mode even on this dedicated transport.
-                    com.noteflowai.app.data.NetworkModule.firewallInterceptor()?.let { addInterceptor(it) }
-                }
-                .build()
+            com.noteflowai.app.data.NetworkModule.configureFirewall(
+                OkHttpClient.Builder()
+                    .connectTimeout(30, TimeUnit.SECONDS)
+                    .readTimeout(120, TimeUnit.SECONDS)
+                    .writeTimeout(30, TimeUnit.SECONDS)
+                    .protocols(listOf(Protocol.HTTP_1_1))
+            ).build()
         }
 
         fun sharedDeepgramClient(): OkHttpClient = sharedHttp1Client
@@ -240,8 +238,11 @@ class DeepgramTtsManager(
     private suspend fun playChunk(text: String, apiKey: String, model: String, gen: Long): Boolean =
         coroutineScope {
             val payload = gson.toJson(SpeakRequest(text))
+            val url = ENDPOINT.toHttpUrl().newBuilder()
+                .addQueryParameter("model", model)
+                .build()
             val request = Request.Builder()
-                .url("$ENDPOINT?model=$model")
+                .url(url)
                 .addHeader("Authorization", "Token $apiKey")
                 .addHeader("Accept", "audio/mpeg")
                 .post(payload.toRequestBody("application/json".toMediaType()))

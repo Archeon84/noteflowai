@@ -62,8 +62,24 @@ object OfflineRagPromptBuilder {
             appendLine("6. RICH MARKDOWN FORMATTING:")
             appendLine("   - Always structure responses using Markdown headings (## Section Title) to separate distinct topics.")
             appendLine("   - Use bullet points (- ) for lists, details, takeaways, or actionable items.")
-            appendLine("   - Use **bold** for key terms, metrics, dates, and names.")
+            appendLine("   - Use **bold** for section labels, categories, and person names. Never wrap dates, years, or numbers in asterisks (write 3 May 2008, not **3 May 2008**).")
             appendLine("   - Keep paragraphs short (1-2 sentences) for mobile display. Never output a single solid wall of plain text.")
+            appendLine("7. EXACT NUMBERS & DATES FIDELITY:")
+            appendLine("   - When reporting dates (birthdays, milestones, deadlines), identity card numbers (IC/NRIC/ID), phone numbers, codes, or numerical values, copy them EXACTLY, VERBATIM, and COMPLETELY from the retrieved note evidence.")
+            appendLine("   - Never output an incomplete date: always include the full day, month, and year if recorded in the note (e.g., '15 August 1995' or '1995-08-15', not just '15' or 'August').")
+            appendLine("   - Never alter, transpose, or omit digits or leading zeros.")
+            appendLine("   - Strictly distinguish different numeric fields: never confuse or merge an identity card number, document number, or phone number with a birth date.")
+            appendLine("   - Never wrap dates, years, or numbers in asterisks.")
+            appendLine("   - Format records cleanly as: - **Name**: <Exact Date> [1]")
+            appendLine("   - Example:")
+            appendLine("     Note Evidence:")
+            appendLine("     Muhammad Hamizan Hakimi - First Son")
+            appendLine("     - 3 May 2008")
+            appendLine("     - 080503-14-1589")
+            appendLine("     Correct Output:")
+            appendLine("     - **Muhammad Hamizan Hakimi**: 3 May 2008 [1]")
+            appendLine("     (Never mix IC digits into the birth date. Never add extra zeros or drop digits.)")
+            appendLine("   - Note metadata timestamps ('Created:' or 'Modified:' in headers) and [TEMPORAL CONTEXT] represent when notes were saved; do NOT confuse them with dates written inside note content.")
         }.trim()
     }
 
@@ -76,9 +92,24 @@ object OfflineRagPromptBuilder {
 2. HONEST REFUSAL: If the retrieved notes do not contain the answer, reply: "Based on your notes, I don't have information about [topic]." Do not invent details.
 3. STRUCTURED HEADINGS: Organize your response with Markdown headings (## Section Title) to separate distinct sections.
 4. BULLET POINTS: Use bullet points (- ) for lists, details, takeaways, or actionable items.
-5. HIGHLIGHT KEY TERMS: Use **bold** for key terms, metrics, dates, and names.
+5. HIGHLIGHT KEY TERMS: Use **bold** for section labels and names. Never wrap dates, years, or numbers in asterisks (write 3 May 2008, not **3 May 2008**).
 6. CONCISE & READABLE: Keep paragraphs short (1-2 sentences) for mobile display. Never output a solid wall of plain text.
 7. CITATIONS: Place citation tags like [1] or [2] immediately after each supported statement.
+8. EXACT NUMBERS & DATES FIDELITY:
+   - When citing dates, identity card numbers, phone numbers, codes, or numerical values, copy them EXACTLY and COMPLETELY from the note evidence.
+   - Always output the full date (day, month, and year if available). Never truncate, drop digits, or approximate.
+   - Strictly distinguish different numeric fields: do NOT confuse identity card numbers with birth dates.
+   - Never wrap dates, years, or numbers in asterisks.
+   - Format records cleanly as: - **Name**: <Exact Date> [1]
+   - Example:
+     Note Evidence:
+     Muhammad Hamizan Hakimi - First Son
+     - 3 May 2008
+     - 080503-14-1589
+     Correct Output:
+     - **Muhammad Hamizan Hakimi**: 3 May 2008 [1]
+     (Never mix IC digits into the birth date. Never add extra zeros or drop digits.)
+   - Do NOT confuse note metadata dates (Created/Modified) with dates inside note content.
 """.trim()
 
     /**
@@ -217,5 +248,196 @@ object OfflineRagPromptBuilder {
         val tailChars = (maxChars * 0.55).toInt()
         return prompt.take(headChars) + "\n\n[...prior note context trimmed to fit on-device memory...]\n\n" + prompt.takeLast(tailChars)
     }
-}
 
+    data class LocalSamplingConfig(
+        val temperature: Float,
+        val topK: Int,
+        val topP: Float
+    )
+
+    /**
+     * Identifies if a query specifically seeks factual numbers, dates, IDs, or precise values.
+     */
+    fun isFactualOrNumericQuery(query: String): Boolean {
+        val q = query.lowercase()
+        return q.contains("date") || q.contains("birthday") || q.contains("birth") || q.contains("born") ||
+            q.contains("number") || q.contains("id") || q.contains("card") || q.contains("identity") ||
+            q.contains("ic") || q.contains("nric") || q.contains("passport") || q.contains("phone") ||
+            q.contains("code") || q.contains("pin") || q.contains("when") || q.contains("year") ||
+            q.contains("month") || q.contains("day") || q.contains("age") || q.contains("how many") ||
+            q.contains("how much") || q.contains("cost") || q.contains("price") || q.contains("amount")
+    }
+
+    /**
+     * Resolves the optimal decoding sampler parameters for the on-device LLM.
+     * For factual/numeric queries with active RAG sources, enforces deterministic greedy argmax decoding
+     * (topK=1, temperature=0.01f, topP=0.1f) to prevent random digit sampling and hallucinated/truncated numbers.
+     */
+    fun resolveLocalSamplingConfig(
+        query: String,
+        isNotesRecallMode: Boolean,
+        hasRagSources: Boolean,
+        cfgTemp: Float,
+        cfgTopP: Float
+    ): LocalSamplingConfig {
+        val isRagActive = isNotesRecallMode || hasRagSources
+        val isFactual = isFactualOrNumericQuery(query)
+        return when {
+            isFactual && isRagActive -> LocalSamplingConfig(
+                temperature = 0.01f,
+                topK = 1,
+                topP = 0.1f
+            )
+            isNotesRecallMode -> LocalSamplingConfig(
+                temperature = cfgTemp.coerceAtMost(0.1f),
+                topK = 20,
+                topP = cfgTopP
+            )
+            else -> LocalSamplingConfig(
+                temperature = cfgTemp.coerceAtMost(0.4f),
+                topK = 20,
+                topP = cfgTopP
+            )
+        }
+    }
+
+    private const val MONTH_PATTERN_STR = "(?i:january|januari|jan|february|februari|feb|march|mar|mac|april|apr|may|mei|june|jun|july|julai|jul|august|ogos|aug|september|sept|sep|october|oktober|oct|november|nov|december|disember|dec)"
+
+    private val MONTH_DIGIT_COLLISION = Regex("""\b($MONTH_PATTERN_STR)(\d{2,4})\b""", RegexOption.IGNORE_CASE)
+
+    private val BROKEN_BOLD_COLONS = listOf(
+        Regex("""\*\*:\s*\*\*'s\s*""") to "**'s ",
+        Regex("""\*\*:\s*\*\*""") to "**:",
+        Regex("""\*\*:\s*'s\s*""") to "**'s ",
+        Regex("""\*\*:'s\s*""") to "**'s ",
+        Regex("""\*\*:\s*""") to "**: "
+    )
+
+    private val BOLD_DATE_STRIP = listOf(
+        Regex("""\*\*(\d{1,2}\s+$MONTH_PATTERN_STR\s+\d{2,5})\*\*""", RegexOption.IGNORE_CASE),
+        Regex("""\*\*($MONTH_PATTERN_STR\s+\d{1,2},?\s+\d{2,5})\*\*""", RegexOption.IGNORE_CASE),
+        Regex("""\*\*(\d{4}[-/]\d{1,2}[-/]\d{1,2})\*\*"""),
+        Regex("""\*\*(\d{6}-\d{2}-\d{4})\*\*"""),
+        Regex("""\*\*(\d{1,2}\s+$MONTH_PATTERN_STR)\*\*""", RegexOption.IGNORE_CASE)
+    )
+
+    private val CANONICAL_DMY_REGEX = Regex(
+        """\b(\d{1,2})\s+($MONTH_PATTERN_STR)\s+(\d{4})\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val CANONICAL_MDY_REGEX = Regex(
+        """\b($MONTH_PATTERN_STR)\s+(\d{1,2}),?\s+(\d{4})\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val CANONICAL_IC_REGEX = Regex(
+        """\b(\d{6})-(\d{2})-(\d{4})\b"""
+    )
+
+    private data class CanonicalDate(
+        val day: Int,
+        val month: String,
+        val year: String,
+        val rawMatch: String
+    )
+
+    /**
+     * Post-processing sanitizer that reconciles on-device LLM output against retrieved note evidence:
+     * 1. Fixes broken markdown bold and colon patterns (e.g., '**: **'s' or '**:'s').
+     * 2. Separates collapsed month names and digits (e.g., 'March208' -> 'March 208').
+     * 3. Strips bold asterisks wrapping dates and numbers that confuse tokenizers.
+     * 4. Reconciles distorted dates against verified canonical dates in note texts.
+     * 5. Reconciles corrupted identity card numbers against canonical IDs in note texts.
+     */
+    fun sanitizeOfflineOutput(response: String, noteTexts: List<String>): String {
+        if (response.isBlank()) return response
+
+        // Step 1: Fix month touching digits (e.g. "March208" -> "March 208")
+        var cleaned = MONTH_DIGIT_COLLISION.replace(response) { match ->
+            "${match.groupValues[1]} ${match.groupValues[2]}"
+        }
+
+        // Step 2: Fix broken markdown colons and bold markers
+        for ((regex, replacement) in BROKEN_BOLD_COLONS) {
+            cleaned = cleaned.replace(regex, replacement)
+        }
+
+        // Step 3: Strip bold formatting around dates/numbers
+        for (regex in BOLD_DATE_STRIP) {
+            cleaned = cleaned.replace(regex) { it.groupValues[1] }
+        }
+
+        if (noteTexts.isEmpty()) return cleaned
+
+        // Step 4: Extract canonical dates and IDs from retrieved note evidence
+        val allEvidence = noteTexts.joinToString("\n")
+        val canonicalDates = mutableListOf<CanonicalDate>()
+
+        CANONICAL_DMY_REGEX.findAll(allEvidence).forEach { match ->
+            val day = match.groupValues[1].toIntOrNull() ?: return@forEach
+            val month = match.groupValues[2]
+            val year = match.groupValues[3]
+            canonicalDates.add(CanonicalDate(day, month, year, match.value))
+        }
+
+        CANONICAL_MDY_REGEX.findAll(allEvidence).forEach { match ->
+            val month = match.groupValues[1]
+            val day = match.groupValues[2].toIntOrNull() ?: return@forEach
+            val year = match.groupValues[3]
+            canonicalDates.add(CanonicalDate(day, month, year, match.value))
+        }
+
+        // Reconcile DMY dates in response (allowing distorted 3-digit or 5-digit years, e.g. "20008" or "208")
+        val responseDmyRegex = Regex("""\b(\d{1,2})\s+($MONTH_PATTERN_STR)\s+(\d{3,5})\b""", RegexOption.IGNORE_CASE)
+        cleaned = responseDmyRegex.replace(cleaned) { match ->
+            val day = match.groupValues[1].toIntOrNull()
+            val month = match.groupValues[2]
+            val year = match.groupValues[3]
+
+            val matchedCanonical = canonicalDates.firstOrNull { cd ->
+                cd.day == day && cd.month.equals(month, ignoreCase = true)
+            }
+
+            if (matchedCanonical != null && matchedCanonical.year != year) {
+                "${match.groupValues[1]} ${matchedCanonical.month} ${matchedCanonical.year}"
+            } else {
+                match.value
+            }
+        }
+
+        // Reconcile MDY dates in response
+        val responseMdyRegex = Regex("""\b($MONTH_PATTERN_STR)\s+(\d{1,2}),?\s+(\d{3,5})\b""", RegexOption.IGNORE_CASE)
+        cleaned = responseMdyRegex.replace(cleaned) { match ->
+            val month = match.groupValues[1]
+            val day = match.groupValues[2].toIntOrNull()
+            val year = match.groupValues[3]
+
+            val matchedCanonical = canonicalDates.firstOrNull { cd ->
+                cd.day == day && cd.month.equals(month, ignoreCase = true)
+            }
+
+            if (matchedCanonical != null && matchedCanonical.year != year) {
+                "${matchedCanonical.month} ${match.groupValues[2]}, ${matchedCanonical.year}"
+            } else {
+                match.value
+            }
+        }
+
+        // Step 5: Reconcile identity card numbers (e.g. NRIC 560220-08-5049)
+        val canonicalIcs = CANONICAL_IC_REGEX.findAll(allEvidence).map { it.value }.toList()
+        if (canonicalIcs.isNotEmpty()) {
+            val responseIcRegex = Regex("""\b(\d{6})[- ]?(\d{2})[- ]?(\d{3,5})\b""")
+            cleaned = responseIcRegex.replace(cleaned) { match ->
+                val prefix = match.groupValues[1]
+                val mid = match.groupValues[2]
+                val matchedIc = canonicalIcs.firstOrNull { ic ->
+                    ic.startsWith("$prefix-$mid") || ic.startsWith(prefix)
+                }
+                matchedIc ?: match.value
+            }
+        }
+
+        return cleaned
+    }
+}

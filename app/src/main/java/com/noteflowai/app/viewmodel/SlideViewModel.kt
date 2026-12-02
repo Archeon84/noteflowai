@@ -95,10 +95,15 @@ class SlideViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val onlineMode = settingsManager.isOnlineMode.first()
+                val isLocalOnly = settingsManager.isLocalOnlyMode.first() ||
+                    com.noteflowai.app.data.NetworkModule.isLocalOnly()
+                val provider = settingsManager.aiProvider.first()
+                val baseUrl = settingsManager.aiBaseUrl.first()
+                val isLocalProvider = com.noteflowai.app.data.NetworkModule.isLocalProviderConfig(provider, baseUrl)
                 var slideOutline: String? = null
 
-                // Try offline LiteRT-LM first (skip if online mode)
-                if (!onlineMode && liteRtInferenceManager.getModelPath() != null) {
+                // Try offline LiteRT-LM first (when local provider/local-only, or offline mode)
+                if ((isLocalProvider || isLocalOnly || !onlineMode) && liteRtInferenceManager.getModelPath() != null) {
                     _processingStep.value = "Processing with offline AI..."
                     try {
                         val llamaContent = if (content.length > 4000) content.take(4000) + "\n\n[Truncated]" else content
@@ -129,15 +134,25 @@ class SlideViewModel(application: Application) : AndroidViewModel(application) {
 
                 // Fallback to remote AI
                 if (slideOutline == null) {
+                    if (isLocalProvider) {
+                        withContext(Dispatchers.Main) {
+                            _errorMessage.value = "Offline AI model is unavailable or failed. Check your local model in Settings."
+                        }
+                        return@launch
+                    }
+                    if (isLocalOnly && !com.noteflowai.app.data.NetworkModule.isLoopbackUrl(baseUrl)) {
+                        withContext(Dispatchers.Main) {
+                            _errorMessage.value = "Offline AI is unavailable, and Local-Only Mode blocks cloud fallback."
+                        }
+                        return@launch
+                    }
                     _processingStep.value = "Processing with cloud AI..."
                     val remoteContent = if (content.length > 10000) content.take(10000) else content
                     val prompt = "$customPrompt\n\n$remoteContent"
-                    val provider = settingsManager.aiProvider.first()
                     val apiKey = settingsManager.aiApiKey.first()
-                    val baseUrl = settingsManager.aiBaseUrl.first()
-                    val needsApiKey = provider !in listOf("Ollama", "LM Studio", "Local", "Local (On-Device)")
+                    val needsApiKey = provider !in listOf("Ollama", "LM Studio")
 
-                    if (needsApiKey && apiKey.isBlank()) {
+                    if (baseUrl.isBlank() || (needsApiKey && apiKey.isBlank())) {
                         withContext(Dispatchers.Main) { _errorMessage.value = "No offline AI available and no API key configured." }
                         return@launch
                     }

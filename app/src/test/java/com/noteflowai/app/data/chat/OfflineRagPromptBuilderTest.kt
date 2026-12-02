@@ -1,5 +1,6 @@
 package com.noteflowai.app.data.chat
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -46,6 +47,7 @@ class OfflineRagPromptBuilderTest {
         assertTrue(prompt.contains("6. RICH MARKDOWN FORMATTING:"))
         assertTrue(prompt.contains("Markdown headings (## Section Title)"))
         assertTrue(prompt.contains("Use bullet points (- )"))
+        assertTrue(prompt.contains("7. EXACT NUMBERS & DATES FIDELITY:"))
     }
 
     @Test
@@ -76,6 +78,7 @@ class OfflineRagPromptBuilderTest {
         assertTrue(directives.contains("5. HIGHLIGHT KEY TERMS:"))
         assertTrue(directives.contains("6. CONCISE & READABLE:"))
         assertTrue(directives.contains("7. CITATIONS:"))
+        assertTrue(directives.contains("8. EXACT NUMBERS & DATES FIDELITY:"))
     }
 
     @Test
@@ -148,18 +151,18 @@ class OfflineRagPromptBuilderTest {
 
     @Test
     fun `ChatRecallMode parses correctly from string`() {
-        org.junit.Assert.assertEquals(ChatRecallMode.NOTES_ONLY, ChatRecallMode.fromString("NOTES_ONLY"))
-        org.junit.Assert.assertEquals(ChatRecallMode.REMOTE_API_ONLY, ChatRecallMode.fromString("REMOTE_API_ONLY"))
-        org.junit.Assert.assertEquals(ChatRecallMode.REMOTE_API_ONLY, ChatRecallMode.fromString("remote_api_only"))
-        org.junit.Assert.assertEquals(ChatRecallMode.NOTES_ONLY, ChatRecallMode.fromString(null))
-        org.junit.Assert.assertEquals(ChatRecallMode.NOTES_ONLY, ChatRecallMode.fromString("invalid"))
+        assertEquals(ChatRecallMode.NOTES_ONLY, ChatRecallMode.fromString("NOTES_ONLY"))
+        assertEquals(ChatRecallMode.REMOTE_API_ONLY, ChatRecallMode.fromString("REMOTE_API_ONLY"))
+        assertEquals(ChatRecallMode.REMOTE_API_ONLY, ChatRecallMode.fromString("remote_api_only"))
+        assertEquals(ChatRecallMode.NOTES_ONLY, ChatRecallMode.fromString(null))
+        assertEquals(ChatRecallMode.NOTES_ONLY, ChatRecallMode.fromString("invalid"))
     }
 
     @Test
     fun `clampPromptToSafeBudget leaves short prompts unchanged`() {
         val shortPrompt = "Short prompt that fits easily within budget."
         val clamped = OfflineRagPromptBuilder.clampPromptToSafeBudget(shortPrompt, maxChars = 1000)
-        org.junit.Assert.assertEquals(shortPrompt, clamped)
+        assertEquals(shortPrompt, clamped)
     }
 
     @Test
@@ -175,5 +178,115 @@ class OfflineRagPromptBuilderTest {
         assertTrue(clamped.endsWith("in my note?"))
         assertTrue(clamped.contains("[...prior note context trimmed to fit on-device memory...]"))
     }
-}
 
+    @Test
+    fun `resolveLocalSamplingConfig selects greedy argmax for numeric and date queries with active RAG`() {
+        val birthdayConfig = OfflineRagPromptBuilder.resolveLocalSamplingConfig(
+            query = "What is the birthday date of John?",
+            isNotesRecallMode = true,
+            hasRagSources = true,
+            cfgTemp = 0.7f,
+            cfgTopP = 0.9f
+        )
+        assertEquals(1, birthdayConfig.topK)
+        assertEquals(0.01f, birthdayConfig.temperature)
+        assertEquals(0.1f, birthdayConfig.topP)
+
+        val idCardConfig = OfflineRagPromptBuilder.resolveLocalSamplingConfig(
+            query = "what is his identity card number?",
+            isNotesRecallMode = false,
+            hasRagSources = true,
+            cfgTemp = 0.7f,
+            cfgTopP = 0.9f
+        )
+        assertEquals(1, idCardConfig.topK)
+        assertEquals(0.01f, idCardConfig.temperature)
+        assertEquals(0.1f, idCardConfig.topP)
+    }
+
+    @Test
+    fun `resolveLocalSamplingConfig uses low temperature for general notes recall`() {
+        val generalNotesConfig = OfflineRagPromptBuilder.resolveLocalSamplingConfig(
+            query = "Summarize the project discussion",
+            isNotesRecallMode = true,
+            hasRagSources = false,
+            cfgTemp = 0.7f,
+            cfgTopP = 0.9f
+        )
+        assertEquals(20, generalNotesConfig.topK)
+        assertEquals(0.1f, generalNotesConfig.temperature)
+        assertEquals(0.9f, generalNotesConfig.topP)
+    }
+
+    @Test
+    fun `resolveLocalSamplingConfig defaults to balanced sampling for general knowledge`() {
+        val generalKnowledgeConfig = OfflineRagPromptBuilder.resolveLocalSamplingConfig(
+            query = "Explain quantum computing",
+            isNotesRecallMode = false,
+            hasRagSources = false,
+            cfgTemp = 0.7f,
+            cfgTopP = 0.9f
+        )
+        assertEquals(20, generalKnowledgeConfig.topK)
+        assertEquals(0.4f, generalKnowledgeConfig.temperature)
+        assertEquals(0.9f, generalKnowledgeConfig.topP)
+    }
+
+    @Test
+    fun `sanitizeOfflineOutput reconciles distorted dates and cleans broken markdown`() {
+        val evidence = listOf(
+            """
+            # Birthday Date & Identity Card
+            Mohd Noor Shaari - Father
+            - 20 February 1956
+            - 560220-08-5049
+
+            Muhammad Hamizan Hakimi - First Son
+            - 3 May 2008
+            - 080503-14-1589
+
+            Muhammad Hazmi Hakimi - Second Son
+            - 24 Julai 2013
+            - 130724-10-2201
+
+            Muhammad Hamza Hakimi - Third Son
+            - 8 March 2018
+            - 180308-08-0483
+            """.trimIndent()
+        )
+
+        val rawLlmResponse = """
+        ## Son's Birthday
+        Based on the retrieved notes, here are the birthdays for your sons:
+        - **Muhammad Hamizan Hakimi**: **'s birthday is **3 May 20008** [2].
+        - **Muhammad Hazmi Hakimi**:'s birthday is **24 Julai 2013** [2].
+        - **Muhammad Hamza Hakimi**:'s birthday is **8 March208** [2].
+        """.trimIndent()
+
+        val sanitized = OfflineRagPromptBuilder.sanitizeOfflineOutput(rawLlmResponse, evidence)
+
+        assertTrue("Hamizan birthday should be 3 May 2008", sanitized.contains("3 May 2008"))
+        assertFalse("Hamizan distorted 20008 must not remain", sanitized.contains("20008"))
+
+        assertTrue("Hazmi birthday should be 24 Julai 2013", sanitized.contains("24 Julai 2013"))
+
+        assertTrue("Hamza birthday should be 8 March 2018", sanitized.contains("8 March 2018"))
+        assertFalse("Hamza distorted 208 must not remain", sanitized.contains("March208"))
+        assertFalse("Hamza distorted 208 must not remain", sanitized.contains("March 208"))
+
+        assertFalse("Broken **: **'s must be cleaned", sanitized.contains("**: **'s"))
+        assertFalse("Broken **:'s must be cleaned", sanitized.contains("**:'s"))
+    }
+
+    @Test
+    fun `sanitizeOfflineOutput reconciles truncated or distorted identity card numbers`() {
+        val evidence = listOf("Identity: Alice Tan\nIC: 920412-10-5678\nDOB: 12 April 1992")
+        val rawLlm = "Alice Tan's IC number is **920412-10-567** and birthday is **12 April 19992**."
+
+        val sanitized = OfflineRagPromptBuilder.sanitizeOfflineOutput(rawLlm, evidence)
+
+        assertTrue(sanitized.contains("920412-10-5678"))
+        assertTrue(sanitized.contains("12 April 1992"))
+        assertFalse(sanitized.contains("19992"))
+    }
+}

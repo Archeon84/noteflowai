@@ -190,23 +190,40 @@ class WhisperModelManager(private val context: Context) {
                 modelDir.deleteRecursively()
                 modelDir.mkdirs()
 
-                val zipFile = java.util.zip.ZipFile(tempFile)
-                val entries = zipFile.entries().toList()
-                val totalEntries = entries.size
-                var extractedCount = 0
+                val modelDirCanonical = modelDir.canonicalPath + File.separator
+                val maxEntryBytes = 512L * 1024 * 1024
+                val maxTotalBytes = 1536L * 1024 * 1024
+                var totalExtractedBytes = 0L
 
-                for (entry in entries) {
-                    if (!entry.isDirectory) {
-                        val entryName = entry.name
-                        val flatName = if (entryName.contains("/")) {
-                            entryName.substringAfterLast("/")
-                        } else {
-                            entryName
+                java.util.zip.ZipFile(tempFile).use { zipFile ->
+                    val entries = zipFile.entries().toList()
+                    val totalEntries = entries.size.coerceAtLeast(1)
+                    var extractedCount = 0
+
+                    for (entry in entries) {
+                        if (entry.isDirectory) continue
+                        val flatName = entry.name.substringAfterLast('/').substringAfterLast('\\')
+                        if (flatName.isBlank() || flatName == "." || flatName == ".." || flatName.contains("..")) {
+                            continue
                         }
                         val outFile = File(modelDir, flatName)
+                        if (!outFile.canonicalPath.startsWith(modelDirCanonical)) {
+                            throw SecurityException("Blocked unsafe QNN archive entry: ${entry.name}")
+                        }
                         zipFile.getInputStream(entry).use { input ->
                             FileOutputStream(outFile).use { output ->
-                                input.copyTo(output)
+                                val buf = ByteArray(8192)
+                                var entryBytes = 0L
+                                while (true) {
+                                    val read = input.read(buf)
+                                    if (read == -1) break
+                                    entryBytes += read
+                                    totalExtractedBytes += read
+                                    if (entryBytes > maxEntryBytes || totalExtractedBytes > maxTotalBytes) {
+                                        throw java.io.IOException("QNN archive exceeds maximum allowed uncompressed size")
+                                    }
+                                    output.write(buf, 0, read)
+                                }
                             }
                         }
                         extractedCount++
@@ -214,7 +231,6 @@ class WhisperModelManager(private val context: Context) {
                         Log.i(TAG, "  Extracted: $flatName (${outFile.length()} bytes)")
                     }
                 }
-                zipFile.close()
                 tempFile.delete()
 
                 _downloadProgress.value = 1f

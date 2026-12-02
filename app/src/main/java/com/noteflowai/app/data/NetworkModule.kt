@@ -36,9 +36,20 @@ object NetworkModule {
             .connectTimeout(CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
             .connectionPool(sharedPool)
 
-        firewallInterceptor()?.let { builder.addInterceptor(it) }
+        return configureFirewall(builder)
+    }
 
+    /**
+     * Installs Local-Only Mode firewall protection on [builder], disabling
+     * unguarded OkHttp automatic redirects and validating each hop before DNS/connect.
+     */
+    fun configureFirewall(builder: OkHttpClient.Builder): OkHttpClient.Builder {
+        val checker: () -> Boolean = { localOnlyChecker?.invoke() == true }
         return builder
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor(LocalOnlyNetworkInterceptor(checker, handleRedirects = true))
+            .addNetworkInterceptor(LocalOnlyNetworkInterceptor(checker, handleRedirects = false))
     }
 
     /**
@@ -69,6 +80,13 @@ object NetworkModule {
         return localHosts.contains(host)
     }
 
+    /** Returns true when the configured AI provider/baseUrl targets on-device local inference rather than an HTTP(S) endpoint. */
+    fun isLocalProviderConfig(provider: String, baseUrl: String): Boolean {
+        return provider.equals("Local", ignoreCase = true) ||
+            provider.equals("Local (On-Device)", ignoreCase = true) ||
+            baseUrl.equals("local", ignoreCase = true)
+    }
+
     /** Returns true when Local-Only Mode is currently active. */
     fun isLocalOnly(): Boolean = localOnlyChecker?.invoke() ?: false
 
@@ -87,5 +105,47 @@ object NetworkModule {
         if (!localHosts.contains(host)) {
             throw LocalOnlyBlockedException(host)
         }
+    }
+
+    /**
+     * Opens an [java.net.HttpURLConnection] with manual redirect handling so every
+     * redirect target is checked against [requireNetworkAllowed] and restricted to
+     * http/https schemes.
+     */
+    fun openCheckedConnection(
+        urlString: String,
+        method: String = "GET",
+        connectTimeoutMs: Int = 30_000,
+        readTimeoutMs: Int = 0,
+        maxRedirects: Int = 5
+    ): java.net.HttpURLConnection {
+        var currentUrl = urlString
+        for (hop in 0..maxRedirects) {
+            requireNetworkAllowed(currentUrl)
+            val parsed = java.net.URL(currentUrl)
+            val scheme = parsed.protocol.lowercase()
+            if (scheme != "http" && scheme != "https") {
+                throw IllegalArgumentException("Unsupported URL scheme: $scheme")
+            }
+            val conn = parsed.openConnection() as java.net.HttpURLConnection
+            conn.requestMethod = method
+            conn.connectTimeout = connectTimeoutMs
+            conn.readTimeout = readTimeoutMs
+            conn.instanceFollowRedirects = false
+            conn.connect()
+
+            val code = conn.responseCode
+            if (code in 300..308 && code != 304 && code != 305) {
+                val location = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (location.isNullOrBlank()) {
+                    throw java.io.IOException("HTTP $code redirect missing Location header")
+                }
+                currentUrl = java.net.URL(parsed, location).toString()
+                continue
+            }
+            return conn
+        }
+        throw java.io.IOException("Too many redirects ($maxRedirects) for $urlString")
     }
 }

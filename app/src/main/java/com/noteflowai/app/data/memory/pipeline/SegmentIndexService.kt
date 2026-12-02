@@ -153,6 +153,18 @@ class SegmentIndexService(
     }
 
     /**
+     * Clear all indexed segments in memory and remove the persisted index file.
+     */
+    suspend fun clearAll() = withContext(Dispatchers.IO) {
+        writeMutex.withLock {
+            entries.clear()
+            refreshStats()
+            loaded = true
+            indexFile().delete()
+        }
+    }
+
+    /**
      * BM25 search over all indexed segments. Returns up to [maxResults] hits
      * sorted by descending score.
      */

@@ -9,6 +9,8 @@
 
 #include "whisper.h"
 #include <android/log.h>
+#include <sys/ptrace.h>
+#include <unistd.h>
 
 #define LOG_TAG "WhisperJNI"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -17,6 +19,35 @@
 static struct whisper_context* g_ctx = nullptr;
 static std::mutex g_mutex;
 static int g_n_threads = 0;
+
+// Native anti-tamper / anti-debug integrity check
+static bool native_check_tamper() {
+#ifdef NDEBUG
+    // Anti-debugging via ptrace in release builds:
+    // Only one process can trace via ptrace. If a debugger (gdb/lldb) or Frida is attached,
+    // PTRACE_TRACEME will return -1.
+    if (ptrace(PTRACE_TRACEME, 0, 1, 0) < 0) {
+        LOGW("Native security: process is already being traced");
+        return true; // Tampered / Debugger active
+    }
+#endif
+
+    // Scan memory maps for Frida / Xposed dynamic libraries
+    std::ifstream maps("/proc/self/maps");
+    if (maps.is_open()) {
+        std::string line;
+        while (std::getline(maps, line)) {
+            if (line.find("frida") != std::string::npos ||
+                line.find("gadget") != std::string::npos ||
+                line.find("xposed") != std::string::npos ||
+                line.find("substrate") != std::string::npos) {
+                LOGW("Native security: Hooking module detected in memory maps");
+                return true; // Tampered
+            }
+        }
+    }
+    return false;
+}
 
 // WAV loader – validates 16kHz mono 16-bit PCM
 static std::vector<float> load_wav(const std::string& fname) {
@@ -168,11 +199,23 @@ static std::vector<float> load_wav(const std::string& fname) {
 extern "C" {
 
 JNIEXPORT jboolean JNICALL
+Java_com_noteflowai_app_whisper_WhisperBridge_verifyNativeIntegrity(
+    JNIEnv *env,
+    jobject /* this */) {
+    return native_check_tamper() ? JNI_FALSE : JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL
 Java_com_noteflowai_app_whisper_WhisperBridge_initialize(
     JNIEnv *env,
     jobject /* this */,
     jstring modelFilePath,
     jint nThreads) {
+
+    if (native_check_tamper()) {
+        LOGW("initialize: integrity check failed, refusing initialization");
+        return JNI_FALSE;
+    }
 
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_ctx) {

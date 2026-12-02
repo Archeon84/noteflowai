@@ -178,6 +178,14 @@ class ConceptGraphRepository(private val extractor: ConceptExtractor) {
     fun nodeCount(): Int = _graph.value.nodes.size
     fun edgeCount(): Int = _graph.value.edges.size
 
+    /**
+     * Clear the in-memory concept graph and remove the persisted graph file.
+     */
+    fun clear(context: Context) {
+        _graph.value = ConceptGraph()
+        getFile(context).delete()
+    }
+
     private fun getFile(context: Context): File {
         return File(context.filesDir, "$DIR_NAME/$FILE_NAME")
     }

@@ -40,6 +40,12 @@ object PrivacyCacheUtils {
         return deletedBytes
     }
 
+    private fun undoBackupFiles(context: Context): List<File> {
+        return context.filesDir.listFiles()
+            ?.filter { it.isFile && it.name.startsWith("undo_") }
+            .orEmpty()
+    }
+
     fun getTempFilesSize(context: Context): Long {
         var total = 0L
         context.cacheDir.listFiles()?.forEach { file ->
@@ -50,6 +56,7 @@ object PrivacyCacheUtils {
                 }
             }
         }
+        undoBackupFiles(context).forEach { total += it.length() }
         return total
     }
 
@@ -66,6 +73,12 @@ object PrivacyCacheUtils {
                         it.delete()
                     }
                 }
+            }
+        }
+        undoBackupFiles(context).forEach { file ->
+            val len = file.length()
+            if (file.delete()) {
+                deletedBytes += len
             }
         }
         return deletedBytes

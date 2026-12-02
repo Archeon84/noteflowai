@@ -45,4 +45,19 @@ class SafeLoggerTest {
         val result = SafeLogger.redact(input)
         assertEquals(input, result)
     }
+
+    @Test
+    fun `redact strips secrets embedded inside multi-line stack traces`() {
+        val secretKey = "sk-secretkey1234567890abcdef1234"
+        val bearer = "Bearer eyJhbGciOiJIUzI1NiJ9.payload.signatureSecret"
+        val thrown = IllegalStateException("Auth failed for key $secretKey with $bearer")
+        val sw = java.io.StringWriter()
+        thrown.printStackTrace(java.io.PrintWriter(sw))
+
+        val redacted = SafeLogger.redact(sw.toString())
+        assertFalse(redacted.contains(secretKey))
+        assertFalse(redacted.contains("signatureSecret"))
+        assertEquals(true, redacted.contains("[REDACTED_API_KEY]"))
+        assertEquals(true, redacted.contains("Bearer [REDACTED_TOKEN]"))
+    }
 }

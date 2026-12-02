@@ -240,6 +240,14 @@ Java_com_noteflowai_app_whisper_WhisperQnnBridge_nativeTranscribe(
         std::vector<std::string> iname(num_inputs);
         std::vector<const char*> iname_c(num_inputs);
 
+        // Buffers scoped to the full step execution to avoid use-after-free
+        std::vector<int32_t> step_input_ids(input_ids.begin(), input_ids.end());
+        std::vector<float> step_mask(200, 0.0f);
+        int64_t mask_active_total = step + (int64_t)input_ids.size() + 1;
+        for (int64_t j = mask_active_total; j < 200; j++) step_mask[j] = -INFINITY;
+        int32_t step_pos = step;
+        std::vector<std::vector<uint8_t>> step_fallback_buffers;
+
         for (size_t i = 0; i < num_inputs; i++) {
             char* n = nullptr;
             g_api->SessionGetInputName(g_decoder, i, g_alloc, &n);
@@ -250,24 +258,19 @@ Java_com_noteflowai_app_whisper_WhisperQnnBridge_nativeTranscribe(
             const std::string& nm = iname[i];
 
             if (nm == "input_ids") {
-                std::vector<int32_t> ids(input_ids.begin(), input_ids.end());
-                int64_t sh[] = {1, (int64_t)ids.size()};
+                int64_t sh[] = {1, (int64_t)step_input_ids.size()};
                 g_api->CreateTensorWithDataAsOrtValue(
-                    g_alloc->Info(g_alloc), ids.data(), ids.size(),
+                    g_alloc->Info(g_alloc), step_input_ids.data(), step_input_ids.size() * sizeof(int32_t),
                     sh, 2, ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32, &ins[i]);
             } else if (nm == "attention_mask") {
-                int64_t total = step + (int64_t)input_ids.size() + 1;
-                std::vector<float> mask(200, 0.0f);
-                for (int64_t j = total; j < 200; j++) mask[j] = -INFINITY;
                 int64_t sh[] = {1, 1, 1, 200};
                 g_api->CreateTensorWithDataAsOrtValue(
-                    g_alloc->Info(g_alloc), mask.data(), mask.size(),
+                    g_alloc->Info(g_alloc), step_mask.data(), step_mask.size() * sizeof(float),
                     sh, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &ins[i]);
             } else if (nm == "position_ids") {
-                int32_t pos = step;
                 int64_t sh[] = {1};
                 g_api->CreateTensorWithDataAsOrtValue(
-                    g_alloc->Info(g_alloc), &pos, 1,
+                    g_alloc->Info(g_alloc), &step_pos, sizeof(int32_t),
                     sh, 1, ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32, &ins[i]);
             } else if (nm.find("k_cache_cross") != std::string::npos ||
                        nm.find("v_cache_cross") != std::string::npos) {
@@ -281,22 +284,22 @@ Java_com_noteflowai_app_whisper_WhisperQnnBridge_nativeTranscribe(
                         g_api->CreateTensorWithDataAsOrtValue(
                             g_alloc->Info(g_alloc),
                             (void*)cross_caches[ci].data,
-                            elem_count,
+                            elem_count * sizeof(uint16_t),
                             cross_caches[ci].dims.data(), (size_t)cross_caches[ci].dims.size(),
                             cross_caches[ci].dtype, &ins[i]);
                     }
                 }
             } else if (nm.find("k_cache_self") != std::string::npos && nm.find("_in") != std::string::npos) {
                 int64_t sh[] = {6, 1, 64, 199};
-                static float zeros_k[6 * 1 * 64 * 199] = {};
+                static uint16_t zeros_k[6 * 1 * 64 * 199] = {};
                 g_api->CreateTensorWithDataAsOrtValue(
-                    g_alloc->Info(g_alloc), zeros_k, sizeof(zeros_k)/sizeof(float),
+                    g_alloc->Info(g_alloc), zeros_k, sizeof(zeros_k),
                     sh, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16, &ins[i]);
             } else if (nm.find("v_cache_self") != std::string::npos && nm.find("_in") != std::string::npos) {
                 int64_t sh[] = {6, 1, 199, 64};
-                static float zeros_v[6 * 1 * 199 * 64] = {};
+                static uint16_t zeros_v[6 * 1 * 199 * 64] = {};
                 g_api->CreateTensorWithDataAsOrtValue(
-                    g_alloc->Info(g_alloc), zeros_v, sizeof(zeros_v)/sizeof(float),
+                    g_alloc->Info(g_alloc), zeros_v, sizeof(zeros_v),
                     sh, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16, &ins[i]);
             } else {
                 OrtTypeInfo* ti = nullptr;
@@ -312,9 +315,15 @@ Java_com_noteflowai_app_whisper_WhisperQnnBridge_nativeTranscribe(
                 g_api->ReleaseTypeInfo(ti);
                 size_t total = 1;
                 for (auto d : dims) total *= d;
-                std::vector<float> z(total, 0.0f);
+                size_t elem_size = 4;
+                if (dt == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16 || dt == ONNX_TENSOR_ELEMENT_DATA_TYPE_INT16) elem_size = 2;
+                else if (dt == ONNX_TENSOR_ELEMENT_DATA_TYPE_INT8 || dt == ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8 || dt == ONNX_TENSOR_ELEMENT_DATA_TYPE_BOOL) elem_size = 1;
+                else if (dt == ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64 || dt == ONNX_TENSOR_ELEMENT_DATA_TYPE_DOUBLE) elem_size = 8;
+                size_t byte_count = total * elem_size;
+                step_fallback_buffers.emplace_back(byte_count, (uint8_t)0);
+                auto& z = step_fallback_buffers.back();
                 g_api->CreateTensorWithDataAsOrtValue(
-                    g_alloc->Info(g_alloc), z.data(), total,
+                    g_alloc->Info(g_alloc), z.data(), byte_count,
                     dims.data(), nd, dt, &ins[i]);
             }
         }

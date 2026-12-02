@@ -463,6 +463,8 @@
     <string name="scan_camera_error">Camera failed to start. Try reopening the scanner.</string>
     <string name="scan_show_more">Show more</string>
     <string name="scan_show_less">Show less</string>
+    <string name="scan_torch_on">Turn flashlight on</string>
+    <string name="scan_torch_off">Turn flashlight off</string>
     <string name="settings_toggle_password_visibility">Show or hide password</string>
     <string name="home_news_show_more">Show more</string>
     <string name="home_news_show_less">Show less</string>

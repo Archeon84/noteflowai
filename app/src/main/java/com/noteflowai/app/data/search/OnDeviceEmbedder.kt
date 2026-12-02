@@ -244,16 +244,22 @@ class OnDeviceEmbedder {
      * download, failing session creation forever on a poisoned file.
      */
     private fun downloadFile(url: String, dest: File, minBytes: Long) {
-        // Local-Only Mode blocks model downloads (throws before any traffic).
-        com.noteflowai.app.data.NetworkModule.requireNetworkAllowed(url)
+        // Local-Only Mode blocks model downloads (throws before any traffic and on redirects).
         val tmp = File(dest.parent, "${dest.name}.part")
+        var connection: java.net.HttpURLConnection? = null
         try {
-            val connection = URL(url).openConnection()
-            connection.connectTimeout = 30_000
-            connection.readTimeout = 60_000
-            connection.connect()
+            connection = com.noteflowai.app.data.NetworkModule.openCheckedConnection(
+                urlString = url,
+                method = "GET",
+                connectTimeoutMs = 30_000,
+                readTimeoutMs = 60_000
+            )
+            val code = connection.responseCode
+            if (code != java.net.HttpURLConnection.HTTP_OK) {
+                throw java.io.IOException("HTTP $code downloading $url")
+            }
 
-            connection.getInputStream().use { input ->
+            connection.inputStream.use { input ->
                 tmp.outputStream().use { output ->
                     input.copyTo(output, bufferSize = 8192)
                 }
@@ -265,6 +271,7 @@ class OnDeviceEmbedder {
                 throw java.io.IOException("Failed to move download into place: $dest")
             }
         } finally {
+            connection?.disconnect()
             if (tmp.exists()) tmp.delete()
         }
     }

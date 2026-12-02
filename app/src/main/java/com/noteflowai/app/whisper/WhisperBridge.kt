@@ -15,6 +15,13 @@ class WhisperBridge {
     }
 
     /**
+     * Native anti-tamper security check.
+     * Validates that no debugger (ptrace) or dynamic hooking module is attached.
+     * @return true if environment is clean, false if tampered/hooked
+     */
+    external fun verifyNativeIntegrity(): Boolean
+
+    /**
      * Initialize the Whisper engine with a model file.
      * @param modelFilePath Absolute path to the GGML model file (e.g., .bin)
      * @param nThreads Number of CPU threads to use (0 = auto-detect)

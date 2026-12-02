@@ -87,6 +87,42 @@ private fun isLocalInferenceProvider(provider: String): Boolean =
     provider.equals("Local", ignoreCase = true) ||
         provider.equals("Local (On-Device)", ignoreCase = true)
 
+internal data class RecordingStartDecision(
+    val shouldStart: Boolean,
+    val useOnlineDeepgram: Boolean,
+    val errorMessage: String? = null
+)
+
+internal fun resolveRecordingStart(
+    isOnlineMode: Boolean,
+    isLocalOnlyMode: Boolean,
+    deepgramApiKey: String
+): RecordingStartDecision {
+    val useOnline = isOnlineMode && !isLocalOnlyMode
+    if (useOnline && deepgramApiKey.isBlank()) {
+        return RecordingStartDecision(
+            shouldStart = false,
+            useOnlineDeepgram = false,
+            errorMessage = "Deepgram API key not set. Go to Settings to add it."
+        )
+    }
+    return RecordingStartDecision(shouldStart = true, useOnlineDeepgram = useOnline)
+}
+
+internal fun shouldUseDeepgramTts(isLocalOnlyMode: Boolean, deepgramApiKey: String): Boolean =
+    !isLocalOnlyMode && deepgramApiKey.isNotBlank()
+
+internal fun computePcm16Rms(chunk: ByteArray): Float? {
+    val sampleCount = chunk.size / 2
+    if (sampleCount <= 0) return null
+    var sum = 0.0
+    for (i in 0 until sampleCount * 2 step 2) {
+        val sample = ((chunk[i + 1].toInt() shl 8) or (chunk[i].toInt() and 0xFF)).toShort()
+        sum += sample * sample
+    }
+    return kotlin.math.sqrt(sum / sampleCount).toFloat() / 32768f
+}
+
 /**
  * Full-note injection budget for single-note questions on cloud/remote
  * providers: 28k chars ≈ 7k tokens — inside DeepSeek (128k) / Gemini (1M) /
@@ -714,6 +750,9 @@ Rules:
     // Phase 7: Privacy Dashboard methods
     fun setLocalOnlyMode(enabled: Boolean) {
         _isLocalOnlyMode.value = enabled
+        if (enabled && ttsUsesDeepgram == true) {
+            viewModelScope.launch { runCatching { ttsManager?.stop() } }
+        }
         viewModelScope.launch {
             settingsManager.setLocalOnlyMode(enabled)
         }
@@ -756,7 +795,15 @@ Rules:
     fun purgeDerivedMemoryData(onComplete: (Boolean) -> Unit = {}) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                com.noteflowai.app.data.memory.repository.MemoryRepository(getApplication()).purgeDerivedMemoryData()
+                val app = getApplication<Application>()
+                com.noteflowai.app.data.memory.repository.MemoryRepository(app).purgeDerivedMemoryData()
+                com.noteflowai.app.data.memory.pipeline.SegmentIndexService.getInstance(app).clearAll()
+                com.noteflowai.app.data.memory.pipeline.SegmentEmbeddingService.getInstance(app).clearAll()
+                com.noteflowai.app.data.search.NoteIndexPersistence.clear(app)
+                noteSearchIndex.rebuildIndex(emptyList())
+                embeddingIndex.clear(app)
+                conceptGraphRepository.clear(app)
+                com.noteflowai.app.data.concept.ConceptGraphRepository.getInstance(app).clear(app)
                 withContext(Dispatchers.Main) {
                     onComplete(true)
                 }
@@ -1178,6 +1225,8 @@ Rules:
     private val _dailyDigest = MutableStateFlow<DailyDigest?>(null)
 
     private var ttsManager: TtsManager? = null
+    private var ttsUsesDeepgram: Boolean? = null
+    private var ttsStateObserverJob: Job? = null
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
 
@@ -1822,10 +1871,12 @@ Rules:
     fun startRecording() {
         // Start audio recording immediately — don't block on model load.
         // The model is only needed for transcription after recording stops.
-        doStartRecording()
+        val started = doStartRecording()
+        if (!started) return
 
         // Load whisper model in background if not ready yet (non-blocking)
-        if (!_isInitialized.value && !isOnlineMode.value) {
+        val useOfflineWhisper = !isOnlineMode.value || _isLocalOnlyMode.value
+        if (!_isInitialized.value && useOfflineWhisper) {
             viewModelScope.launch {
                 _isModelLoading.value = true
                 val model = currentModel.value
@@ -1839,7 +1890,20 @@ Rules:
         }
     }
 
-    private fun doStartRecording() {
+    private fun doStartRecording(): Boolean {
+        val tentativeUseOnline = isOnlineMode.value && !_isLocalOnlyMode.value
+        val dgKey = if (tentativeUseOnline) {
+            deepgramApiKey.value.ifBlank { settingsManager.deepgramApiKeyBlocking }
+        } else {
+            ""
+        }
+        val decision = resolveRecordingStart(isOnlineMode.value, _isLocalOnlyMode.value, dgKey)
+        if (!decision.shouldStart) {
+            _errorMessage.value = decision.errorMessage ?: "Unable to start recording."
+            return false
+        }
+        val useOnline = decision.useOnlineDeepgram
+
         _isRecording.value = true
         _isPaused.value = false
         _transcribedText.value = ""
@@ -1850,13 +1914,9 @@ Rules:
         audioLevelWritePos = 0
         audioLevelCount = 0
         _recordingSeconds.value = 0
-        recordingStartedOnline = isOnlineMode.value
+        recordingStartedOnline = useOnline
 
-        if (isOnlineMode.value && deepgramApiKey.value.isBlank()) {
-            _errorMessage.value = "Deepgram API key not set. Go to Settings to add it."
-            return
-        }
-
+        timerJob?.cancel()
         timerJob = viewModelScope.launch {
             var activeMillis = 0L
             var lastTick = System.currentTimeMillis()
@@ -1878,56 +1938,59 @@ Rules:
         _currentRecordingFileName.value = "audio_$dateStr.wav"
         currentAudioFile = File(getApplication<Application>().cacheDir, "temp_${_currentRecordingFileName.value}")
 
-        if (isOnlineMode.value) {
+        if (useOnline) {
             val lang = transcriptionLanguage.value
             val dgLang = if (lang == "Auto") "multi" else toDeepgramCode(lang)
-            val apiKey = deepgramApiKey.value
-            deepgramRepository.startRealTime(apiKey, dgLang)
+            deepgramRepository.startRealTime(dgKey, dgLang)
         }
-
-        // Capture online mode at start to avoid StateFlow race in audio callback
-        val onlineMode = isOnlineMode.value
 
         recordingJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 var lastAudioLevelEmit = 0L
                 audioRecorder.setQuality(1)
                 audioRecorder.startRecording(currentAudioFile!!) { chunk ->
-                    if (onlineMode) {
+                    if (useOnline) {
                         deepgramRepository.sendAudioChunk(chunk)
                     }
-                    var sum = 0.0
-                    for (i in chunk.indices step 2) {
-                        val sample = ((chunk[i + 1].toInt() shl 8) or (chunk[i].toInt() and 0xFF)).toShort()
-                        sum += sample * sample
-                    }
-                    val rms = sqrt(sum / (chunk.size / 2)).toFloat() / 32768f
-                    // Throttle UI updates to max 10x/sec to reduce recomposition storms
-                    val now = System.currentTimeMillis()
-                    if (now - lastAudioLevelEmit >= 100) {
-                        lastAudioLevelEmit = now
-                        // Circular buffer write
-                        val idx = audioLevelWritePos % 50
-                        audioLevelBuffer[idx] = rms
-                        audioLevelWritePos++
-                        if (audioLevelCount < 50) audioLevelCount++
+                    val rms = computePcm16Rms(chunk)
+                    if (rms != null) {
+                        // Throttle UI updates to max 10x/sec to reduce recomposition storms
+                        val now = System.currentTimeMillis()
+                        if (now - lastAudioLevelEmit >= 100) {
+                            lastAudioLevelEmit = now
+                            // Circular buffer write
+                            val idx = audioLevelWritePos % 50
+                            audioLevelBuffer[idx] = rms
+                            audioLevelWritePos++
+                            if (audioLevelCount < 50) audioLevelCount++
 
-                        // Emit a snapshot (copy only what's needed)
-                        val snapshot = if (audioLevelCount < 50) {
-                            audioLevelBuffer.copyOf(audioLevelCount)
-                        } else {
-                            // Rotate: elements are at positions [writePos..writePos+count) mod 50
-                            FloatArray(50) { i -> audioLevelBuffer[(audioLevelWritePos - audioLevelCount + i + 100) % 50] }
+                            // Emit a snapshot (copy only what's needed)
+                            val snapshot = if (audioLevelCount < 50) {
+                                audioLevelBuffer.copyOf(audioLevelCount)
+                            } else {
+                                // Rotate: elements are at positions [writePos..writePos+count) mod 50
+                                FloatArray(50) { i -> audioLevelBuffer[(audioLevelWritePos - audioLevelCount + i + 100) % 50] }
+                            }
+                            _audioLevels.value = snapshot.toList()
                         }
-                        _audioLevels.value = snapshot.toList()
                     }
                 }
             } catch (e: Exception) {
+                timerJob?.cancel()
+                timerJob = null
+                _recordingSeconds.value = 0
+                if (useOnline) {
+                    runCatching { deepgramRepository.stopRealTime() }
+                }
+                runCatching {
+                    getApplication<Application>().stopService(Intent(getApplication(), RecordingService::class.java))
+                }
                 _isRecording.value = false
                 _isPaused.value = false
                 _errorMessage.value = "Recording failed: ${e.message}"
             }
         }
+        return true
     }
 
     fun pauseRecording(notifyService: Boolean = true) {
@@ -2030,14 +2093,14 @@ Rules:
      */
      fun speakAiResponse(text: String): Boolean {
         if (!ttsEnabled.value) return false
-        if (ttsManager == null) initTtsManager()
+        initTtsManager()
 
         // TTS engines read markdown `#` and `*` out loud; drop them so headings and
         // emphasis aren't spoken.
         val speakable = text.removeMarkdownSymbols()
 
         // Phase 2: one unified TtsManager whose backend is chosen by config. Prefer Deepgram Aura
-        // TTS when an API key is configured — no on-device engine needed; otherwise fall back to
+        // TTS when an API key is configured and Local-Only Mode is off; otherwise fall back to
         // on-device Android TextToSpeech.
         val manager = ttsManager
         if (manager != null) {
@@ -2051,14 +2114,20 @@ Rules:
     private fun String.removeMarkdownSymbols(): String = replace("#", "").replace("*", "")
 
     /**
-     * Create the unified TtsManager (Deepgram when a key is configured, else on-device Android
-     * engine) and derive the stable _isSpeaking boolean from its true PlaybackState. Deriving the
-     * boolean from the state stream (instead of setting it independently) is what makes the UI
-     * match real playback — a Playing state is speech, everything else is not.
+     * Create (or recreate when Local-Only Mode / Deepgram key changes) the unified TtsManager
+     * and derive _isSpeaking from its PlaybackState.
      */
     private fun initTtsManager() {
-        if (ttsManager != null) return
-        val useDeepgram = deepgramApiKey.value.isNotBlank()
+        val dgKey = deepgramApiKey.value.ifBlank { settingsManager.deepgramApiKeyBlocking }
+        val useDeepgram = shouldUseDeepgramTts(_isLocalOnlyMode.value, dgKey)
+        if (ttsManager != null && ttsUsesDeepgram == useDeepgram) return
+
+        val previousManager = ttsManager
+        ttsStateObserverJob?.cancel()
+        if (previousManager != null) {
+            viewModelScope.launch { runCatching { previousManager.release() } }
+        }
+
         val manager: TtsManager = if (useDeepgram) {
             DeepgramTtsManager(
                 context = getApplication(),
@@ -2068,7 +2137,9 @@ Rules:
             AndroidTtsManager(getApplication())
         }
         ttsManager = manager
-        viewModelScope.launch {
+        ttsUsesDeepgram = useDeepgram
+        _isSpeaking.value = false
+        ttsStateObserverJob = viewModelScope.launch {
             manager.state.collect { state ->
                 _isSpeaking.value = state is PlaybackState.Playing
             }
@@ -2139,7 +2210,7 @@ Rules:
             val lang = transcriptionLanguage.value
             val deepgramLang = if (lang == "Auto") "multi" else toDeepgramCode(lang)
 
-            if (isOnlineMode.value) {
+            if (isOnlineMode.value && !_isLocalOnlyMode.value) {
                 try {
                     val audioFile = File(recording.filePath)
                     if (!audioFile.exists()) {
@@ -2147,8 +2218,9 @@ Rules:
                         _isTranscribing.value = false
                         return@launch
                     }
+                    val dgKey = deepgramApiKey.value.ifBlank { settingsManager.deepgramApiKeyBlocking }
                     val result = withTimeoutOrNull(300_000L) {
-                        deepgramRepository.transcribeFile(audioFile, deepgramApiKey.value, deepgramLang)
+                        deepgramRepository.transcribeFile(audioFile, dgKey, deepgramLang)
                     }
                     _transcribedText.value = result ?: "Error: Transcription timed out after 5 minutes"
                 } catch (e: Exception) {
@@ -3608,6 +3680,7 @@ Rules:
                                                 }
                                             }
                                             val recentMsgs = messagesForApi.takeLast(6)
+                                            val lastUserMsg = recentMsgs.lastOrNull { it.role == "user" }
                                             var systemPrepended = false
                                             recentMsgs.forEach { msg ->
                                                 val role = if (msg.role == "assistant") "model" else "user"
@@ -3619,7 +3692,7 @@ Rules:
                                                 val content = if (msg == recentMsgs.last()) baseContent.take(histCapLast)
                                                 else baseContent.take(histCapRest)
                                                 append("<start_of_turn>$role\n")
-                                                if (!systemPrepended && role == "user" && sysContent.isNotBlank()) {
+                                                if (msg == lastUserMsg && sysContent.isNotBlank()) {
                                                     append(sysContent)
                                                     append("\n\nUser Query: ")
                                                     systemPrepended = true
@@ -3635,13 +3708,23 @@ Rules:
                                             append("<start_of_turn>model\n")
                                         }
                                         val safeLocalPrompt = OfflineRagPromptBuilder.clampPromptToSafeBudget(localPrompt)
-                                        val localTemp = if (isNotesRecallMode) cfgTemp.coerceAtMost(0.25f) else cfgTemp.coerceAtMost(0.4f)
+                                        val rawUserQuery = messagesForApi.lastOrNull { it.role == "user" }?.content.orEmpty()
+                                        val localSampling = OfflineRagPromptBuilder.resolveLocalSamplingConfig(
+                                            query = rawUserQuery,
+                                            isNotesRecallMode = isNotesRecallMode,
+                                            hasRagSources = ragSources.isNotEmpty(),
+                                            cfgTemp = cfgTemp,
+                                            cfgTopP = cfgTopP
+                                        )
                                         liteRtInferenceManager.generateFlow(
                                             prompt = safeLocalPrompt,
                                             maxTokens = 1280,
-                                            temperature = localTemp,
-                                            topP = cfgTopP,
-                                            repeatPenalty = 1.08f
+                                            temperature = localSampling.temperature,
+                                            topP = localSampling.topP,
+                                            topK = localSampling.topK,
+                                            repeatPenalty = 1.08f,
+                                            presencePenalty = cfgPenalty,
+                                            enableThinking = isThinkingMode.value
                                         ).collect { token ->
                                             // First token ends prefill: clear long-task status,
                                             // log the timing (prompt chars + elapsed).
@@ -3667,6 +3750,13 @@ Rules:
                                                 "${sb.length} chars out"
                                         )
                                         finalResponse = sb.toString()
+                                        if (ragSources.isNotEmpty()) {
+                                            val evidenceTexts = ragSources.map { s ->
+                                                val full = try { noteRepository.readNote(s.noteFileName) } catch (_: Exception) { "" }
+                                                if (full.isNotBlank()) full else s.excerpt
+                                            }
+                                            finalResponse = OfflineRagPromptBuilder.sanitizeOfflineOutput(finalResponse, evidenceTexts)
+                                        }
                                         // Offline create-note text protocol: convert a CREATE_NOTE
                                         // block into the same __TOOL_CALLS__ marker the online
                                         // path uses, so the confirm-card flow is shared.
@@ -3740,12 +3830,13 @@ Rules:
                                                     }
                                                 }
                                                 val recentMsgs = messagesForApi.takeLast(6)
+                                                val lastUserMsg = recentMsgs.lastOrNull { it.role == "user" }
                                                 var systemPrepended = false
                                                 recentMsgs.forEach { msg ->
                                                     val role = if (msg.role == "assistant") "model" else "user"
                                                     val content = if (msg == recentMsgs.last()) msg.content else msg.content.take(500)
                                                     append("<start_of_turn>$role\n")
-                                                    if (!systemPrepended && role == "user" && sysContent.isNotBlank()) {
+                                                    if (msg == lastUserMsg && sysContent.isNotBlank()) {
                                                         append(sysContent)
                                                         append("\n\nUser Query: ")
                                                         systemPrepended = true
@@ -3761,13 +3852,23 @@ Rules:
                                                 append("<start_of_turn>model\n")
                                             }
                                             val safeLocalPrompt = OfflineRagPromptBuilder.clampPromptToSafeBudget(localPrompt)
-                                            val localTemp = if (isNotesRecallMode) cfgTemp.coerceAtMost(0.25f) else cfgTemp.coerceAtMost(0.4f)
+                                            val rawUserQuery = messagesForApi.lastOrNull { it.role == "user" }?.content.orEmpty()
+                                            val localSampling = OfflineRagPromptBuilder.resolveLocalSamplingConfig(
+                                                query = rawUserQuery,
+                                                isNotesRecallMode = isNotesRecallMode,
+                                                hasRagSources = ragSources.isNotEmpty(),
+                                                cfgTemp = cfgTemp,
+                                                cfgTopP = cfgTopP
+                                            )
                                             liteRtInferenceManager.generateFlow(
                                                 prompt = safeLocalPrompt,
                                                 maxTokens = 1280,
-                                                temperature = localTemp,
-                                                topP = cfgTopP,
-                                                repeatPenalty = 1.08f
+                                                temperature = localSampling.temperature,
+                                                topP = localSampling.topP,
+                                                topK = localSampling.topK,
+                                                repeatPenalty = 1.08f,
+                                                presencePenalty = cfgPenalty,
+                                                enableThinking = isThinkingMode.value
                                             ).collect { token ->
                                                 sb.append(token)
                                                 val current = sb.toString()
@@ -3776,6 +3877,13 @@ Rules:
                                                 }
                                             }
                                             finalResponse = sb.toString()
+                                            if (ragSources.isNotEmpty()) {
+                                                val evidenceTexts = ragSources.map { s ->
+                                                    val full = try { noteRepository.readNote(s.noteFileName) } catch (_: Exception) { "" }
+                                                    if (full.isNotBlank()) full else s.excerpt
+                                                }
+                                                finalResponse = OfflineRagPromptBuilder.sanitizeOfflineOutput(finalResponse, evidenceTexts)
+                                            }
                                         } else {
                                             throw netEx
                                         }
@@ -3982,10 +4090,19 @@ Rules:
                                 } else {
                                     finalResponse
                                 }
-                                val postHocContent = if (ragSources.isNotEmpty()) {
-                                    OfflineRagPromptBuilder.attachPostHocCitations(rawDisplay, ragSources)
+                                val sanitizedDisplay = if (ragSources.isNotEmpty()) {
+                                    val evidenceTexts = ragSources.map { s ->
+                                        val full = try { noteRepository.readNote(s.noteFileName) } catch (_: Exception) { "" }
+                                        if (full.isNotBlank()) full else s.excerpt
+                                    }
+                                    OfflineRagPromptBuilder.sanitizeOfflineOutput(rawDisplay, evidenceTexts)
                                 } else {
-                                    rawDisplay.replace(Regex("\\s*\\[\\d+\\]"), "")
+                                    rawDisplay
+                                }
+                                val postHocContent = if (ragSources.isNotEmpty()) {
+                                    OfflineRagPromptBuilder.attachPostHocCitations(sanitizedDisplay, ragSources)
+                                } else {
+                                    sanitizedDisplay.replace(Regex("\\s*\\[\\d+\\]"), "")
                                 }
                                 val displayContent = postHocContent.ifBlank {
                                     getApplication<Application>().getString(R.string.chat_empty_response)
@@ -4734,7 +4851,7 @@ Rules:
                                             noteFileName = r.fileName,
                                             noteTitle = r.title,
                                             relevanceScore = r.score,
-                                            excerpt = r.excerpt.take(100),
+                                            excerpt = smartExcerpt.text.take(1500),
                                             source = when {
                                                 isGraph -> "graph"
                                                 r.source == "embedding" -> "embedding"
@@ -5164,14 +5281,21 @@ Rules:
     }
 
     private var lastDeletedRecording: AudioRecording? = null
+    private var recordingUndoClearJob: Job? = null
 
     @Volatile
     private var undoReadyDeferred: CompletableDeferred<Unit>? = null
 
     fun deleteRecordingWithUndo(recording: AudioRecording): AudioRecording {
+        val prevRecording = lastDeletedRecording
+        if (prevRecording != null && prevRecording.fileName != recording.fileName) {
+            val prevBackup = java.io.File(getApplication<Application>().filesDir, "undo_${prevRecording.fileName}")
+            viewModelScope.launch(Dispatchers.IO) { prevBackup.delete() }
+        }
         lastDeletedRecording = recording
         val deferred = CompletableDeferred<Unit>()
         undoReadyDeferred = deferred
+        recordingUndoClearJob?.cancel()
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val src = java.io.File(recording.filePath)
@@ -5186,6 +5310,15 @@ Rules:
                 deferred.complete(Unit) // unblock undo even on failure — undo will be a no-op
             }
         }
+        recordingUndoClearJob = viewModelScope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(UNDO_WINDOW_MS)
+            deferred.await()
+            if (lastDeletedRecording?.fileName == recording.fileName) {
+                lastDeletedRecording = null
+                undoReadyDeferred = null
+                java.io.File(getApplication<Application>().filesDir, "undo_${recording.fileName}").delete()
+            }
+        }
         return recording
     }
 
@@ -5194,6 +5327,8 @@ Rules:
         val deferred = undoReadyDeferred ?: return
         lastDeletedRecording = null
         undoReadyDeferred = null
+        recordingUndoClearJob?.cancel()
+        recordingUndoClearJob = null
         viewModelScope.launch(Dispatchers.IO) {
             deferred.await() // wait for backup to finish before restoring
             val backup = java.io.File(getApplication<Application>().filesDir, "undo_${recording.fileName}")
@@ -5466,8 +5601,20 @@ Rules:
         val managerToRelease = ttsManager
         ttsManager = null
         val messagesToSave = _chatMessages.value
+        undoClearJob?.cancel()
+        lastDeletedNote = null
+        recordingUndoClearJob?.cancel()
+        val pendingRecording = lastDeletedRecording
+        lastDeletedRecording = null
+        undoReadyDeferred = null
+        val appFilesDir = getApplication<Application>().filesDir
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             runCatching { managerToRelease?.release() }
+            if (pendingRecording != null) {
+                runCatching {
+                    java.io.File(appFilesDir, "undo_${pendingRecording.fileName}").delete()
+                }
+            }
             if (messagesToSave.isNotEmpty()) {
                 runCatching { saveCurrentChat(messagesToSave) }
             }
@@ -5699,6 +5846,21 @@ CRITICAL INSTRUCTIONS:
                         android.util.Log.w("NoteFlow", "ML Kit exception for $type: ${e.message}")
                     } finally {
                         _isProcessingOffline.value = false
+                    }
+                }
+
+                if (isLocalMode) {
+                    val baseUrl = aiBaseUrl.value
+                    val isBlockedRemoteFallback = isLocalInferenceProvider(provider) ||
+                        baseUrl.equals("local", ignoreCase = true) ||
+                        (isLocalOnlyMode.value && !com.noteflowai.app.data.NetworkModule.isLoopbackUrl(baseUrl))
+                    if (isBlockedRemoteFallback) {
+                        android.util.Log.w("NoteFlow", "Local-only mode prevented remote AI fallback for $type")
+                        withContext(Dispatchers.Main) {
+                            _errorMessage.value =
+                                "Offline AI is unavailable or failed, and Local-Only Mode blocks cloud fallback. Check your local model in Settings."
+                        }
+                        return@launch
                     }
                 }
 

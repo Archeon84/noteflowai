@@ -7,6 +7,8 @@ import kotlinx.coroutines.withContext
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -20,11 +22,21 @@ class YouTubeRepository {
 
     companion object {
         private const val TAG = "YouTubeRepo"
+        private val BARE_VIDEO_ID_PATTERN = Pattern.compile("^([a-zA-Z0-9_-]{11})$")
         private val VIDEO_ID_PATTERNS = listOf(
             Pattern.compile("(?:v=|/v/|youtu\\.be/)([a-zA-Z0-9_-]{11})"),
             Pattern.compile("(?:embed/)([a-zA-Z0-9_-]{11})"),
-            Pattern.compile("(?:shorts/)([a-zA-Z0-9_-]{11})"),
-            Pattern.compile("^([a-zA-Z0-9_-]{11})$")
+            Pattern.compile("(?:shorts/)([a-zA-Z0-9_-]{11})")
+        )
+        private val ALLOWED_YOUTUBE_HOSTS = setOf(
+            "youtube.com",
+            "www.youtube.com",
+            "m.youtube.com",
+            "music.youtube.com",
+            "youtu.be",
+            "www.youtu.be",
+            "youtube-nocookie.com",
+            "www.youtube-nocookie.com"
         )
     }
 
@@ -40,12 +52,24 @@ class YouTubeRepository {
     }
 
     private val client = NetworkModule.newClientBuilder()
-        .followRedirects(true)
         .cookieJar(cookieJar)
         .build()
 
     fun extractVideoId(url: String): String? {
         val trimmed = url.trim()
+        if (trimmed.isEmpty()) return null
+
+        val bareMatcher = BARE_VIDEO_ID_PATTERN.matcher(trimmed)
+        if (bareMatcher.matches()) {
+            return bareMatcher.group(1)
+        }
+
+        val candidate = if (trimmed.contains("://")) trimmed else "https://$trimmed"
+        val parsed = candidate.toHttpUrlOrNull() ?: return null
+        if (parsed.scheme !in setOf("http", "https")) return null
+        val host = parsed.host.lowercase()
+        if (host !in ALLOWED_YOUTUBE_HOSTS) return null
+
         for (pattern in VIDEO_ID_PATTERNS) {
             val matcher = pattern.matcher(trimmed)
             if (matcher.find()) {
@@ -418,7 +442,14 @@ class YouTubeRepository {
         val lang = selectedTrack.optString("languageCode", "unknown")
         Log.i(TAG, "Selected track: $lang")
 
-        if (baseUrl.isBlank()) return ""
+        val parsedBaseUrl = baseUrl.toHttpUrlOrNull() ?: return ""
+        val trackHost = parsedBaseUrl.host.lowercase()
+        val isAllowedTrackHost = trackHost == "youtube.com" || trackHost.endsWith(".youtube.com") ||
+            trackHost == "googlevideo.com" || trackHost.endsWith(".googlevideo.com")
+        if (parsedBaseUrl.scheme != "https" || !isAllowedTrackHost) {
+            Log.w(TAG, "Rejected untrusted caption track URL host: $trackHost")
+            return ""
+        }
 
         // Fetch the caption text - try json3 first, then default XML
         val captionUrl = "$baseUrl&fmt=json3"
@@ -580,13 +611,12 @@ class YouTubeRepository {
         val instances = listOf(
             "https://inv.nadeko.net",
             "https://invidious.fdn.fr",
-            "https://vid.puffyan.us",
-            "https://invidious.snopyta.org",
             "https://yewtu.be"
         )
 
         for (instance in instances) {
             try {
+                val instanceBase = instance.toHttpUrl()
                 // Get list of available captions
                 val captionsUrl = "$instance/api/v1/captions/$videoId"
                 val captionsRequest = Request.Builder()
@@ -625,10 +655,22 @@ class YouTubeRepository {
                 val lang = selectedCaption.optString("languageCode", "unknown")
                 Log.i(TAG, "Invidious: selected caption '$captionLabel' ($lang)")
 
-                // Fetch the actual caption content
-                val contentUrl = "$instance${selectedCaption.optString("url", "")}"
+                // Fetch the actual caption content; require relative path staying on the same HTTPS origin
+                val rawCaptionPath = selectedCaption.optString("url", "")
+                val resolvedContentUrl = if (rawCaptionPath.startsWith("/")) {
+                    instanceBase.resolve(rawCaptionPath)
+                } else {
+                    null
+                }
+                if (resolvedContentUrl == null ||
+                    resolvedContentUrl.scheme != "https" ||
+                    !resolvedContentUrl.host.equals(instanceBase.host, ignoreCase = true)
+                ) {
+                    Log.w(TAG, "Rejected unsafe Invidious caption path: $rawCaptionPath")
+                    continue
+                }
                 val contentRequest = Request.Builder()
-                    .url(contentUrl)
+                    .url(resolvedContentUrl)
                     .header("User-Agent", "Mozilla/5.0")
                     .get()
                     .build()

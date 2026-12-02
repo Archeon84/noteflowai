@@ -61,20 +61,22 @@ class SettingsManager(
 
     private val encryptedPrefs: SharedPreferences by lazy {
         try {
-            val key = masterKey
-            if (key != null) {
-                EncryptedSharedPreferences.create(
-                    context,
-                    "noteflow_secure_prefs",
-                    key,
-                    EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                    EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-                )
-            } else {
-                context.getSharedPreferences("noteflow_secure_prefs_fallback", Context.MODE_PRIVATE)
-            }
+            val key = masterKey ?: throw IllegalStateException("MasterKey unavailable")
+            EncryptedSharedPreferences.create(
+                context,
+                "noteflow_secure_prefs",
+                key,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
         } catch (e: Exception) {
-            // Fallback for JVM/Robolectric test environments or devices without KeyStore
+            if (!com.noteflowai.app.security.AppSignatureVerifier.isTestEnvironment()) {
+                throw IllegalStateException(
+                    "Android KeyStore unavailable; refusing insecure plaintext storage fallback",
+                    e
+                )
+            }
+            // Fallback strictly for JVM/Robolectric unit test environments without AndroidKeyStore
             context.getSharedPreferences("noteflow_secure_prefs_fallback", Context.MODE_PRIVATE)
         }
     }

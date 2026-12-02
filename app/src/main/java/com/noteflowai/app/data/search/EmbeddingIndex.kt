@@ -214,6 +214,12 @@ class EmbeddingIndex {
         }
     }
 
+    /** Drop all vectors and remove the persisted embeddings file on disk. */
+    fun clear(context: Context) {
+        clear()
+        getFile(context).delete()
+    }
+
     /**
      * Remove embeddings for notes that no longer exist.
      */

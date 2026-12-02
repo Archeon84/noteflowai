@@ -2,6 +2,7 @@ package com.noteflowai.app.viewmodel
 
 import android.app.Application
 import android.content.Intent
+import android.content.IntentSender
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -17,6 +18,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -78,9 +80,16 @@ class BackupDriveViewModel(application: Application) : AndroidViewModel(applicat
             _isBackingUp.value = true
             _backupMessage.value = ""
             try {
-                val backupDir = File(getApplication<Application>().getExternalFilesDir(null), "NoteFlowAI_Backup")
-                val latestBackup = backupDir.listFiles()?.filter { it.name.endsWith(".zip") || it.name.endsWith(".enc.zip") }
-                    ?.maxByOrNull { it.lastModified() }
+                val app = getApplication<Application>()
+                val candidateDirs = listOfNotNull(
+                    File(app.filesDir, "NoteFlowAI_Backup"),
+                    app.getExternalFilesDir(null)?.let { File(it, "NoteFlowAI_Backup") }
+                )
+                val latestBackup = candidateDirs
+                    .flatMap { dir ->
+                        dir.listFiles()?.filter { it.name.endsWith(".zip") || it.name.endsWith(".enc.zip") }.orEmpty()
+                    }
+                    .maxByOrNull { it.lastModified() }
 
                 if (latestBackup == null) {
                     _backupMessage.value = "No backup file found"
@@ -97,7 +106,12 @@ class BackupDriveViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    fun restoreFromBackupFile(file: File, overwrite: Boolean = true, password: String? = null) {
+    fun restoreFromBackupFile(
+        file: File,
+        overwrite: Boolean = true,
+        password: String? = null,
+        deleteSourceAfter: Boolean = false
+    ) {
         viewModelScope.launch(Dispatchers.IO) {
             _isBackingUp.value = true
             _backupMessage.value = ""
@@ -107,6 +121,9 @@ class BackupDriveViewModel(application: Application) : AndroidViewModel(applicat
             } catch (e: Exception) {
                 _backupMessage.value = "Restore failed: ${e.message}"
             } finally {
+                if (deleteSourceAfter) {
+                    runCatching { file.delete() }
+                }
                 _isBackingUp.value = false
             }
         }
@@ -128,7 +145,23 @@ class BackupDriveViewModel(application: Application) : AndroidViewModel(applicat
         _backupMessage.value = "Signed out of Google Drive"
     }
 
-    fun getGoogleSignInIntent(): Intent = googleDriveManager.getSignInIntent()
+    fun signInToGoogleDrive(onResolutionNeeded: (IntentSender) -> Unit) {
+        viewModelScope.launch {
+            when (val outcome = googleDriveManager.requestAuthorization()) {
+                is GoogleDriveManager.AuthFlowOutcome.Authorized -> {
+                    _isGoogleSignedIn.value = true
+                    _googleEmail.value = googleDriveManager.getSignedInEmail()
+                    _backupMessage.value = "Signed in to Google Drive"
+                }
+                is GoogleDriveManager.AuthFlowOutcome.NeedsResolution -> {
+                    onResolutionNeeded(outcome.intentSender)
+                }
+                is GoogleDriveManager.AuthFlowOutcome.Failed -> {
+                    _backupMessage.value = outcome.message
+                }
+            }
+        }
+    }
 
     fun backupToGoogleDrive(password: String? = null) {
         viewModelScope.launch(Dispatchers.IO) {
@@ -221,6 +254,10 @@ class BackupDriveViewModel(application: Application) : AndroidViewModel(applicat
         autoSyncJob = viewModelScope.launch {
             delay(5000)
             withContext(Dispatchers.IO) {
+                if (com.noteflowai.app.data.NetworkModule.isLocalOnly() || settingsManager.isLocalOnlyMode.first()) {
+                    Log.i(TAG, "Auto-sync skipped: Local-Only Mode is active")
+                    return@withContext
+                }
                 if (_isGoogleSignedIn.value) {
                     try {
                         val result = backupManager.createBackup(settingsManager, noteRepository, recordingRepository, chatRepository, includeRecordings = false)

@@ -16,23 +16,30 @@ open class SmartSnippetExtractor {
     )
 
     companion object {
-        const val DEFAULT_MAX_SNIPPET_LENGTH = 1000
-        const val LIST_MAX_SNIPPET_LENGTH = 1500
+        const val DEFAULT_MAX_SNIPPET_LENGTH = 2500
+        const val LIST_MAX_SNIPPET_LENGTH = 3500
         private const val CONTEXT_SENTENCES = 1  // sentences before/after the best match
 
-        private val LIST_ITEM_REGEX = Regex("""^(\s*[-*•]|\s*\d+[.)])\s+.*""")
+        private val LIST_ITEM_REGEX = Regex("""^(\s*[-*•]|\s*\d+[.)]|\s*[\w\s/().-]{1,35}[:.]|\s*(?:id|ic|nric|no|dob)\b.*?[:.]?)\s+.*""", RegexOption.IGNORE_CASE)
         private val LIST_OR_COMPREHENSIVE_QUERY = Regex(
             """\b(list|all|every|dates|items|tasks|steps|points|summarize|full|schedule|agenda|events)\b""",
             RegexOption.IGNORE_CASE
         )
 
         // Tokenizer regexes hoisted so they are compiled once, not per call.
-        private val SENTENCE_SPLIT = Regex("[.!?]+\\s+")
+        private val SENTENCE_SPLIT = Regex(
+            """(?<!\b\d{1,4})(?<!\b(?:no|mr|mrs|ms|dr|vs|etc|i\.e|e\.g|dob|id|ic|card|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec))[.!?]+(?:\s+|\n+)""",
+            RegexOption.IGNORE_CASE
+        )
         private val NON_ALNUM = Regex("[^a-z0-9\\s]")
         private val WHITESPACE = Regex("\\s+")
 
         /** Common synonym groups for better snippet matching. */
         private val SYNONYM_GROUPS = listOf(
+            setOf("birthday", "birthdate", "dob", "birth", "born"),
+            setOf("identity", "id", "ic", "nric", "passport", "identification"),
+            setOf("phone", "telephone", "mobile", "contact", "cell"),
+            setOf("address", "residence", "location", "street"),
             setOf("ai", "artificial", "intelligence", "ml", "machine", "learning"),
             setOf("app", "application", "software", "program"),
             setOf("api", "interface", "endpoint", "rest"),
@@ -100,7 +107,7 @@ open class SmartSnippetExtractor {
 
         if (text.isBlank() || queryTokens.isEmpty()) {
             return SmartSnippet(
-                text = text.take(effectiveMaxLen).trim(),
+                text = truncateSafely(text, effectiveMaxLen),
                 score = 0f,
                 sentenceIndex = 0,
                 isPartial = text.length > effectiveMaxLen
@@ -110,6 +117,18 @@ open class SmartSnippetExtractor {
         // Synonym sets expanded once per extract — the old code re-expanded
         // per line AND per sentence inside the scoring loop.
         val expandedSynonyms = queryTokens.associateWith { expandSynonyms(it) }
+
+        // If the entire text fits comfortably inside effectiveMaxLen, preserve the
+        // note in its entirety to avoid slicing lists, dates, or identities.
+        if (text.length <= effectiveMaxLen) {
+            val score = computeRelevance(tokenizeSimple(text), queryTokens, expandedSynonyms)
+            return SmartSnippet(
+                text = text.trim(),
+                score = if (score > 0f) score else 0.5f,
+                sentenceIndex = 0,
+                isPartial = false
+            )
+        }
 
         // 1. Line-level scan to detect and extract full contiguous list blocks if match is in a list
         val lines = text.lines()
@@ -125,11 +144,7 @@ open class SmartSnippetExtractor {
             val endLine = findListEnd(lines, bestLine.first)
             val listBlock = lines.subList(startLine, endLine + 1).joinToString("\n").trim()
 
-            val truncated = if (listBlock.length > effectiveMaxLen) {
-                listBlock.take(effectiveMaxLen).trim() + "..."
-            } else {
-                listBlock
-            }
+            val truncated = truncateSafely(listBlock, effectiveMaxLen)
 
             return SmartSnippet(
                 text = truncated,
@@ -142,11 +157,7 @@ open class SmartSnippetExtractor {
         // 2. Sentence-level extraction with context sentences
         val sentences = splitSentences(text)
         if (sentences.isEmpty()) {
-            val truncated = if (text.length > effectiveMaxLen) {
-                text.take(effectiveMaxLen).trim() + "..."
-            } else {
-                text.trim()
-            }
+            val truncated = truncateSafely(text, effectiveMaxLen)
             return SmartSnippet(text = truncated, score = 0f, sentenceIndex = 0, isPartial = text.length > effectiveMaxLen)
         }
 
@@ -162,13 +173,9 @@ open class SmartSnippetExtractor {
         val startIdx = (best.first - contextCount).coerceAtLeast(0)
         val endIdx = (best.first + contextCount).coerceAtMost(sentences.lastIndex)
 
-        val snippet = (startIdx..endIdx).joinToString(" ") { sentences[it].trim() }
+        val snippet = (startIdx..endIdx).joinToString("\n") { sentences[it].trim() }
 
-        val truncated = if (snippet.length > effectiveMaxLen) {
-            snippet.take(effectiveMaxLen).trim() + "..."
-        } else {
-            snippet
-        }
+        val truncated = truncateSafely(snippet, effectiveMaxLen)
 
         return SmartSnippet(
             text = truncated,
@@ -185,13 +192,19 @@ open class SmartSnippetExtractor {
 
     private fun findListStart(lines: List<String>, matchIndex: Int): Int {
         var idx = matchIndex
-        while (idx > 0 && isListItem(lines[idx - 1])) {
-            idx--
+        while (idx > 0) {
+            if (isListItem(lines[idx - 1])) {
+                idx--
+            } else if (lines[idx - 1].isBlank() && idx > 1 && isListItem(lines[idx - 2])) {
+                idx -= 2
+            } else {
+                break
+            }
         }
         // Include preceding intro line if it is a section header or label (e.g. "Items:", "## Dates")
         if (idx > 0) {
             val prev = lines[idx - 1].trim()
-            if (prev.isNotBlank() && (prev.endsWith(":") || prev.startsWith("#"))) {
+            if (prev.isNotBlank() && (prev.endsWith(":") || prev.startsWith("#") || prev.length < 40)) {
                 idx--
             }
         }
@@ -200,10 +213,32 @@ open class SmartSnippetExtractor {
 
     private fun findListEnd(lines: List<String>, matchIndex: Int): Int {
         var idx = matchIndex
-        while (idx < lines.lastIndex && isListItem(lines[idx + 1])) {
-            idx++
+        while (idx < lines.lastIndex) {
+            if (isListItem(lines[idx + 1])) {
+                idx++
+            } else if (lines[idx + 1].isBlank() && idx + 2 <= lines.lastIndex && isListItem(lines[idx + 2])) {
+                idx += 2
+            } else {
+                break
+            }
         }
         return idx
+    }
+
+    private fun truncateSafely(text: String, maxLen: Int): String {
+        if (text.length <= maxLen) return text.trim()
+        val candidate = text.take(maxLen)
+        val lastNewline = candidate.lastIndexOf('\n')
+        return if (lastNewline > maxLen / 2) {
+            candidate.substring(0, lastNewline).trimEnd() + "\n..."
+        } else {
+            val lastSpace = candidate.lastIndexOf(' ')
+            if (lastSpace > maxLen / 2) {
+                candidate.substring(0, lastSpace).trimEnd() + "..."
+            } else {
+                candidate.trimEnd() + "..."
+            }
+        }
     }
 
     private fun computeRelevance(
@@ -235,7 +270,7 @@ open class SmartSnippetExtractor {
     private fun splitSentences(text: String): List<String> {
         return text.split(SENTENCE_SPLIT)
             .map { it.trim() }
-            .filter { it.length > 10 }  // skip very short fragments
+            .filter { it.length > 10 || it.contains(":") || it.any { ch -> ch.isDigit() } }  // preserve data & numeric fragments
     }
 
     /** Exact match or plural-s variant — never substring. */

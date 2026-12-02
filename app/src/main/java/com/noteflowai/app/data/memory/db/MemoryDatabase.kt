@@ -588,6 +588,12 @@ abstract class MemoryDatabase : RoomDatabase() {
                     EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
                 )
             } catch (e: Exception) {
+                if (!com.noteflowai.app.security.AppSignatureVerifier.isTestEnvironment()) {
+                    throw IllegalStateException(
+                        "Android KeyStore unavailable; refusing insecure plaintext storage fallback",
+                        e
+                    )
+                }
                 context.getSharedPreferences("noteflow_secure_prefs_fallback", Context.MODE_PRIVATE)
             }
             var passphrase = prefs.getString(ENC_MEMORY_DB_PASSPHRASE, null)

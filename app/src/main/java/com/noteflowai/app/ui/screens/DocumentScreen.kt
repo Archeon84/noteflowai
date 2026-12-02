@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -40,6 +41,7 @@ fun DocumentScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val resources = LocalResources.current
     val clipboardManager = @Suppress("DEPRECATION") LocalClipboardManager.current
     val coroutineScope = rememberCoroutineScope()
 
@@ -53,7 +55,7 @@ fun DocumentScreen(
             } else {
                 Toast.makeText(
                     context,
-                    context.getString(R.string.document_unsupported_format),
+                    resources.getString(R.string.document_unsupported_format),
                     Toast.LENGTH_SHORT
                 ).show()
             }

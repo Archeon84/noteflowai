@@ -63,16 +63,27 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
-        widgetAction.value = intent.getStringExtra(EXTRA_WIDGET_ACTION)
-
-        // Support explicit EXTRA_NAVIGATE_TO from notifications, or URI deep link
-        val navigateTo = intent.getStringExtra(EXTRA_NAVIGATE_TO)
         val deepLink = parseDeepLink(intent)
-        deepLinkScreen.value = navigateTo ?: deepLink
+        val isInternal = com.noteflowai.app.security.InternalIntentAuth.isAuthorized(this, intent) &&
+            intent.action != Intent.ACTION_VIEW
 
-        if (intent.action == com.noteflowai.app.widget.NoteFlowWidget.ACTION_WIDGET_OPEN_NOTE) {
-            widgetOpenNoteFileName.value = intent.getStringExtra(EXTRA_NOTE_FILE_NAME)
+        if (isInternal) {
+            widgetAction.value = intent.getStringExtra(EXTRA_WIDGET_ACTION)
+            val navigateTo = validatedScreenName(intent.getStringExtra(EXTRA_NAVIGATE_TO))
+            deepLinkScreen.value = navigateTo ?: deepLink
+            if (intent.action == com.noteflowai.app.widget.NoteFlowWidget.ACTION_WIDGET_OPEN_NOTE) {
+                widgetOpenNoteFileName.value = intent.getStringExtra(EXTRA_NOTE_FILE_NAME)
+            }
+        } else {
+            widgetAction.value = null
+            widgetOpenNoteFileName.value = null
+            deepLinkScreen.value = deepLink
         }
+    }
+
+    private fun validatedScreenName(screen: String?): String? {
+        if (screen.isNullOrBlank()) return null
+        return if (screen in ALLOWED_NAVIGATE_SCREENS) screen else null
     }
 
     private fun parseDeepLink(intent: Intent?): String? {
@@ -104,5 +115,13 @@ class MainActivity : ComponentActivity() {
         const val ACTION_WIDGET_NOTE = "note"
         const val ACTION_WIDGET_CHAT = "chat"
         const val ACTION_WIDGET_SEARCH = "search"
+
+        private val ALLOWED_NAVIGATE_SCREENS = setOf(
+            "HOME", "RECORD", "NOTES", "NOTE_DETAIL", "SCAN", "YOUTUBE", "DOCUMENT",
+            "CHAT", "SETTINGS", "GRAPH", "MEMORY", "DIGEST", "MEMORY_INBOX",
+            "DECISION_TIMELINE", "COMMITMENT_DASHBOARD", "CHANGE_ANALYSIS",
+            "CONFLICT_DETECTION", "WEEKLY_REVIEW", "EVALUATION", "TIMELINE",
+            "PRIVACY_DASHBOARD"
+        )
     }
 }

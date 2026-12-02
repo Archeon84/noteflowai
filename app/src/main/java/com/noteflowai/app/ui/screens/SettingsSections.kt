@@ -30,6 +30,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -234,6 +235,7 @@ fun SettingToggle(
 @Composable
 fun AiIntelligenceSection(viewModel: MainViewModel) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val coroutineScope = rememberCoroutineScope()
 
     val aiProvider by viewModel.aiProvider.collectAsStateWithLifecycle()
@@ -619,13 +621,13 @@ fun AiIntelligenceSection(viewModel: MainViewModel) {
                         onClick = {
                             coroutineScope.launch {
                                 testingConnection = true
-                                testResult = context.getString(R.string.config_status_connecting)
+                                testResult = resources.getString(R.string.config_status_connecting)
                                 try {
                                     val models = viewModel.testAiConnection(tempBaseUrl, tempProvider, tempApiKey)
                                     availableModels = models
-                                    testResult = context.getString(R.string.config_status_success)
+                                    testResult = resources.getString(R.string.config_status_success)
                                 } catch (e: Exception) {
-                                    testResult = context.getString(R.string.config_status_error)
+                                    testResult = resources.getString(R.string.config_status_error)
                                 } finally {
                                     testingConnection = false
                                 }
@@ -649,7 +651,7 @@ fun AiIntelligenceSection(viewModel: MainViewModel) {
                     Text(
                         text = testResult!!,
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (testResult == context.getString(R.string.config_status_success)) successTextColor() else MaterialTheme.colorScheme.error
+                        color = if (testResult == resources.getString(R.string.config_status_success)) successTextColor() else MaterialTheme.colorScheme.error
                     )
                 }
 
@@ -691,7 +693,7 @@ fun AiIntelligenceSection(viewModel: MainViewModel) {
                             tempProvider, tempApiKey, tempBaseUrl, tempModel, tempPrompt,
                             tempTemp, tempPenalty, tempTopP, tempContextTokens, tempKvCache
                         )
-                        Toast.makeText(context, context.getString(R.string.config_saved_toast), Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, resources.getString(R.string.config_saved_toast), Toast.LENGTH_SHORT).show()
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -750,7 +752,7 @@ fun AiIntelligenceSection(viewModel: MainViewModel) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .semantics {
-                                contentDescription = context.getString(
+                                contentDescription = resources.getString(
                                     R.string.settings_excerpts_value,
                                     ragMaxExcerpts
                                 )
@@ -1243,7 +1245,7 @@ fun AiIntelligenceSection(viewModel: MainViewModel) {
                     )
                     viewModel.saveWebSearchConfig(tempWebSearchEnabled, tempSearchApiUrl, tempSearchApiKey)
                     viewModel.saveMaxRequestsPerMin(tempMaxRequestsPerMin)
-                    Toast.makeText(context, context.getString(R.string.config_saved_toast), Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, resources.getString(R.string.config_saved_toast), Toast.LENGTH_SHORT).show()
                 },
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -1514,6 +1516,7 @@ fun PrivacyVaultSection(
     backupDriveViewModel: BackupDriveViewModel
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val isLocalOnlyMode by viewModel.isLocalOnlyMode.collectAsStateWithLifecycle()
     val isBackingUp by backupDriveViewModel.isBackingUp.collectAsStateWithLifecycle()
     val backupMessage by backupDriveViewModel.backupMessage.collectAsStateWithLifecycle()
@@ -1542,7 +1545,7 @@ fun PrivacyVaultSection(
     }
 
     val googleSignInLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
+        contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
         backupDriveViewModel.handleGoogleSignInResult(result.data)
     }
@@ -1730,7 +1733,13 @@ fun PrivacyVaultSection(
             }
         } else {
             OutlinedButton(
-                onClick = { googleSignInLauncher.launch(backupDriveViewModel.getGoogleSignInIntent()) },
+                onClick = {
+                    backupDriveViewModel.signInToGoogleDrive { intentSender ->
+                        googleSignInLauncher.launch(
+                            androidx.activity.result.IntentSenderRequest.Builder(intentSender).build()
+                        )
+                    }
+                },
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Icon(Icons.Default.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1774,7 +1783,7 @@ fun PrivacyVaultSection(
                         viewModel.clearTempFiles { tempOk ->
                             Toast.makeText(
                                 context,
-                                context.getString(
+                                resources.getString(
                                     if (ttsOk && tempOk) R.string.settings_cache_cleared
                                     else R.string.settings_cache_clear_failed
                                 ),

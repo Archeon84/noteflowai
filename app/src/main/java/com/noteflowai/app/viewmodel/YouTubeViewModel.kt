@@ -12,6 +12,8 @@ import com.noteflowai.app.data.memory.repository.SourceSegmentManager
 import com.noteflowai.app.data.settings.SettingsManager
 import com.noteflowai.app.data.youtube.YouTubeCaptionResult
 import com.noteflowai.app.data.youtube.YouTubeRepository
+import com.noteflowai.app.data.LiteRtInferenceManager
+import com.noteflowai.app.data.NetworkModule
 import com.noteflowai.app.data.NoteRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +35,7 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
     private val aiChatRepository = AiChatRepository()
     private val settingsManager = SettingsManager.getInstance(application)
     private val noteRepository = NoteRepository.getInstance(application)
+    private val liteRtInferenceManager by lazy { LiteRtInferenceManager(application) }
     private val sourceSegmentManager by lazy { SourceSegmentManager.getInstance(application) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -51,12 +54,20 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
             return
         }
 
+        val canonicalUrl = url.trim().let { trimmed ->
+            if (trimmed.startsWith("https://", ignoreCase = true) || trimmed.startsWith("http://", ignoreCase = true)) {
+                trimmed
+            } else {
+                "https://www.youtube.com/watch?v=$videoId"
+            }
+        }
+
         fetchJob?.cancel()
         fetchJob = viewModelScope.launch {
             _uiState.value = _uiState.value.copy(
                 isLoading = true,
                 error = "",
-                videoUrl = url,
+                videoUrl = canonicalUrl,
                 videoId = videoId
             )
 
@@ -76,7 +87,7 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
                     sourceSegmentManager.onYouTubeTranscriptFetched(
                         videoId,
                         result.transcript,
-                        url,
+                        canonicalUrl,
                         result.language,
                         title
                     )
@@ -129,7 +140,8 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
         summarizeJob = viewModelScope.launch {
             _uiState.value = _uiState.value.copy(
                 isSummarizing = true,
-                summary = ""
+                summary = "",
+                summaryError = ""
             )
 
             try {
@@ -137,9 +149,52 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
                 val apiKey = settingsManager.aiApiKey.first()
                 val model = settingsManager.aiModelName.first()
                 val provider = settingsManager.aiProvider.first()
+                val isLocalOnly = settingsManager.isLocalOnlyMode.first() || NetworkModule.isLocalOnly()
+                val isLocalProvider = NetworkModule.isLocalProviderConfig(provider, baseUrl)
+
+                val systemPrompt = """You are a helpful assistant that summarizes YouTube video transcripts.
+Provide a concise summary with:
+1. Main topic (1 line)
+2. Key points (bullet list)
+3. Conclusion (1-2 sentences)
+Keep the summary clear and well-structured."""
+
+                if (isLocalProvider) {
+                    if (liteRtInferenceManager.getModelPath() == null) {
+                        _uiState.value = _uiState.value.copy(
+                            isSummarizing = false,
+                            summaryError = "Offline AI model not downloaded. Download a local model in Settings or select another AI provider."
+                        )
+                        return@launch
+                    }
+                    val localSummary = liteRtInferenceManager.generateSummaryTurn(
+                        systemPrompt = systemPrompt,
+                        userContent = "Summarize this YouTube video transcript:\n\nTitle: ${_uiState.value.videoTitle}\n\n$transcript"
+                    )
+                    if (localSummary.isNullOrBlank() || localSummary.startsWith("Error:")) {
+                        _uiState.value = _uiState.value.copy(
+                            isSummarizing = false,
+                            summaryError = localSummary ?: "Offline AI summarization timed out."
+                        )
+                    } else {
+                        _uiState.value = _uiState.value.copy(
+                            isSummarizing = false,
+                            summary = localSummary.trim()
+                        )
+                    }
+                    return@launch
+                }
+
+                if (isLocalOnly && !NetworkModule.isLoopbackUrl(baseUrl)) {
+                    _uiState.value = _uiState.value.copy(
+                        isSummarizing = false,
+                        summaryError = "Blocked by Local-Only Mode: select Local On-Device AI or a loopback server in Settings."
+                    )
+                    return@launch
+                }
+
                 val needsApiKey = !provider.equals("Ollama", ignoreCase = true) &&
-                    !provider.equals("LM Studio", ignoreCase = true) &&
-                    !provider.equals("Local", ignoreCase = true)
+                    !provider.equals("LM Studio", ignoreCase = true)
 
                 if (baseUrl.isBlank() || (needsApiKey && apiKey.isBlank())) {
                     _uiState.value = _uiState.value.copy(
@@ -148,13 +203,6 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
                     )
                     return@launch
                 }
-
-                val systemPrompt = """You are a helpful assistant that summarizes YouTube video transcripts.
-Provide a concise summary with:
-1. Main topic (1 line)
-2. Key points (bullet list)
-3. Conclusion (1-2 sentences)
-Keep the summary clear and well-structured."""
 
                 val userMessage = "Summarize this YouTube video transcript:\n\nTitle: ${_uiState.value.videoTitle}\n\n$transcript"
 

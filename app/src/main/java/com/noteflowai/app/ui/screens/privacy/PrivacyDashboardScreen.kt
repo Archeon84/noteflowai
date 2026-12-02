@@ -19,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -43,10 +44,11 @@ fun PrivacyDashboardScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val isLocalOnlyMode by viewModel.isLocalOnlyMode.collectAsStateWithLifecycle()
     val ttsCacheBytes by viewModel.ttsCacheSizeBytes.collectAsStateWithLifecycle()
     val tempFilesBytes by viewModel.tempFilesSizeBytes.collectAsStateWithLifecycle()
-    val backupMessage by backupDriveViewModel?.backupMessage?.collectAsStateWithLifecycle() ?: mutableStateOf(null)
+    val backupMessage by backupDriveViewModel?.backupMessage?.collectAsStateWithLifecycle() ?: remember { mutableStateOf(null) }
 
     var showPurgeDialog by remember { mutableStateOf(false) }
     var showPrivacyPolicyDialog by remember { mutableStateOf(false) }
@@ -99,7 +101,8 @@ fun PrivacyDashboardScreen(
                     if (isEncrypted) {
                         showRestorePasswordDialog = true
                     } else {
-                        backupDriveViewModel?.restoreFromBackupFile(tempFile, overwrite = true, password = null)
+                        pendingRestoreFile = null
+                        backupDriveViewModel?.restoreFromBackupFile(tempFile, overwrite = true, password = null, deleteSourceAfter = true)
                     }
                 } catch (e: Exception) {
                     snackbarHostState.showSnackbar("Failed to read backup file: ${e.message}")
@@ -248,7 +251,7 @@ fun PrivacyDashboardScreen(
                                 viewModel.clearTtsCache { success ->
                                     Toast.makeText(
                                         context,
-                                        context.getString(
+                                        resources.getString(
                                             if (success) R.string.privacy_tts_cleared
                                             else R.string.privacy_tts_clear_failed
                                         ),
@@ -275,7 +278,7 @@ fun PrivacyDashboardScreen(
                                 viewModel.clearTempFiles { success ->
                                     Toast.makeText(
                                         context,
-                                        context.getString(
+                                        resources.getString(
                                             if (success) R.string.privacy_temp_cleared
                                             else R.string.privacy_temp_clear_failed
                                         ),
@@ -456,7 +459,8 @@ fun PrivacyDashboardScreen(
                         showRestorePasswordDialog = false
                         restorePassword = ""
                         if (file != null) {
-                            backupDriveViewModel?.restoreFromBackupFile(file, overwrite = true, password = pass)
+                            pendingRestoreFile = null
+                            backupDriveViewModel?.restoreFromBackupFile(file, overwrite = true, password = pass, deleteSourceAfter = true)
                             Toast.makeText(context, "Restoring encrypted backup...", Toast.LENGTH_SHORT).show()
                         }
                     }

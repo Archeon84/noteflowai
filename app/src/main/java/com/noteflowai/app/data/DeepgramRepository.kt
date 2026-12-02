@@ -187,10 +187,21 @@ class DeepgramRepository {
         }
     }
 
-    private fun preprocessWav(file: File): File? {
+    companion object {
+        private const val MAX_PREPROCESS_WAV_BYTES = 100L * 1024L * 1024L
+    }
+
+    internal fun preprocessWav(file: File): File? {
         try {
+            val fileLen = file.length()
+            if (fileLen < 44L || fileLen > MAX_PREPROCESS_WAV_BYTES) return null
+
             val bytes = file.readBytes()
             if (bytes.size < 44) return null
+            if (String(bytes, 0, 4, Charsets.US_ASCII) != "RIFF" ||
+                String(bytes, 8, 4, Charsets.US_ASCII) != "WAVE") {
+                return null
+            }
 
             // Parse WAV header
             val channels = java.nio.ByteBuffer.wrap(bytes, 22, 2).order(java.nio.ByteOrder.LITTLE_ENDIAN).short.toInt()
@@ -202,26 +213,31 @@ class DeepgramRepository {
                 return null
             }
 
-            // Find data chunk
+            // Find data chunk safely (unsigned chunkSize + bounds clamping)
             var dataOffset = 12
             var dataSize = 0
-            while (dataOffset < bytes.size - 8) {
-                val chunkId = String(bytes, dataOffset, 4)
+            var foundData = false
+            while (dataOffset <= bytes.size - 8) {
+                val chunkId = String(bytes, dataOffset, 4, Charsets.US_ASCII)
                 val chunkSize = java.nio.ByteBuffer.wrap(bytes, dataOffset + 4, 4)
-                    .order(java.nio.ByteOrder.LITTLE_ENDIAN).int
+                    .order(java.nio.ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
                 if (chunkId == "data") {
-                    dataSize = chunkSize
                     dataOffset += 8
+                    val remaining = (bytes.size - dataOffset).coerceAtLeast(0).toLong()
+                    dataSize = minOf(chunkSize, remaining).toInt()
+                    foundData = true
                     break
                 }
-                dataOffset += 8 + chunkSize
+                val nextOffset = dataOffset.toLong() + 8L + chunkSize
+                if (nextOffset > bytes.size.toLong()) break
+                dataOffset = nextOffset.toInt()
             }
-            if (dataSize == 0) return null
+            if (!foundData || dataSize <= 1 || dataOffset + dataSize > bytes.size) return null
 
             // Read PCM samples
             val numSamples = dataSize / 2
             val samples = ShortArray(numSamples)
-            java.nio.ByteBuffer.wrap(bytes, dataOffset, dataSize)
+            java.nio.ByteBuffer.wrap(bytes, dataOffset, numSamples * 2)
                 .order(java.nio.ByteOrder.LITTLE_ENDIAN)
                 .asShortBuffer().get(samples)
 

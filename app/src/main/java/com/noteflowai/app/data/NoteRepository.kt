@@ -268,7 +268,7 @@ class NoteRepository(private val context: Context) {
             createdAt = existingCreatedAt,
             createdAtEpoch = existingCreatedAtEpoch
         )
-        file.writeText(gson.toJson(note))
+        AtomicJsonFile.write(file, gson.toJson(note))
 
         // Delete old .txt if it exists
         val oldTxt = File(notesDir, safeName.removeSuffix(".json").removeSuffix(".txt") + ".txt")
@@ -315,7 +315,7 @@ class NoteRepository(private val context: Context) {
             if (file.exists() && file.extension == "json") {
                 val note = gson.fromJson(file.readText(), NoteFile::class.java).sanitized()
                 val updated = note.copy(category = category)
-                file.writeText(gson.toJson(updated))
+                AtomicJsonFile.write(file, gson.toJson(updated))
                 updateNoteInList(updated)
             }
         }
@@ -389,7 +389,7 @@ class NoteRepository(private val context: Context) {
                 if (oldFile.extension == "json") {
                     val note = gson.fromJson(oldFile.readText(), NoteFile::class.java).sanitized()
                     val updated = note.copy(fileName = cleanNewName)
-                    newFile.writeText(gson.toJson(updated))
+                    AtomicJsonFile.write(newFile, gson.toJson(updated))
                     oldFile.delete()
                     // Update in-memory list: remove old, add updated
                     removeNoteFromList(safeOldName)
@@ -411,7 +411,7 @@ class NoteRepository(private val context: Context) {
             if (file.exists() && file.extension == "json") {
                 val note = gson.fromJson(file.readText(), NoteFile::class.java).sanitized()
                 val updated = note.copy(pinned = !note.pinned)
-                file.writeText(gson.toJson(updated))
+                AtomicJsonFile.write(file, gson.toJson(updated))
                 updateNoteInList(updated)
                 notifyWidgetSafely()
             }
@@ -425,7 +425,7 @@ class NoteRepository(private val context: Context) {
             if (file.exists() && file.extension == "json") {
                 val note = gson.fromJson(file.readText(), NoteFile::class.java).sanitized()
                 val updated = note.copy(tags = tags.distinctBy { it.lowercase() })
-                file.writeText(gson.toJson(updated))
+                AtomicJsonFile.write(file, gson.toJson(updated))
                 updateNoteInList(updated)
             }
         }

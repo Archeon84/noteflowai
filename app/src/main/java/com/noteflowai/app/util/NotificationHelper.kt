@@ -90,10 +90,13 @@ object NotificationHelper {
         screenName: String,
         requestCode: Int
     ): PendingIntent {
-        val intent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra(MainActivity.EXTRA_NAVIGATE_TO, screenName)
-        }
+        val intent = com.noteflowai.app.security.InternalIntentAuth.authorize(
+            context,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(MainActivity.EXTRA_NAVIGATE_TO, screenName)
+            }
+        )
         return PendingIntent.getActivity(
             context,
             requestCode,

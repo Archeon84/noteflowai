@@ -46,10 +46,13 @@ class NoteFlowWidget : AppWidgetProvider() {
         views.setEmptyView(R.id.widgetNotesList, R.id.widgetEmptyState)
 
         // Pending intent template for note list item clicks
-        val noteClickIntent = Intent(context, MainActivity::class.java).apply {
-            action = ACTION_WIDGET_OPEN_NOTE
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-        }
+        val noteClickIntent = com.noteflowai.app.security.InternalIntentAuth.authorize(
+            context,
+            Intent(context, MainActivity::class.java).apply {
+                action = ACTION_WIDGET_OPEN_NOTE
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
+        )
         val noteClickPending = PendingIntent.getActivity(
             context, 10, noteClickIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
@@ -57,9 +60,12 @@ class NoteFlowWidget : AppWidgetProvider() {
         views.setPendingIntentTemplate(R.id.widgetNotesList, noteClickPending)
 
         // Tap header title -> Open app at Home
-        val openIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-        }
+        val openIntent = com.noteflowai.app.security.InternalIntentAuth.authorize(
+            context,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
+        )
         val openPending = PendingIntent.getActivity(
             context, 0, openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -67,10 +73,13 @@ class NoteFlowWidget : AppWidgetProvider() {
         views.setOnClickPendingIntent(R.id.widgetTitle, openPending)
 
         // Search icon action
-        val searchIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra(MainActivity.EXTRA_WIDGET_ACTION, MainActivity.ACTION_WIDGET_SEARCH)
-        }
+        val searchIntent = com.noteflowai.app.security.InternalIntentAuth.authorize(
+            context,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(MainActivity.EXTRA_WIDGET_ACTION, MainActivity.ACTION_WIDGET_SEARCH)
+            }
+        )
         val searchPending = PendingIntent.getActivity(
             context, 11, searchIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -78,10 +87,13 @@ class NoteFlowWidget : AppWidgetProvider() {
         views.setOnClickPendingIntent(R.id.widgetSearchBtn, searchPending)
 
         // Quick add (+) note icon action
-        val quickAddIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra(MainActivity.EXTRA_WIDGET_ACTION, MainActivity.ACTION_WIDGET_NOTE)
-        }
+        val quickAddIntent = com.noteflowai.app.security.InternalIntentAuth.authorize(
+            context,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(MainActivity.EXTRA_WIDGET_ACTION, MainActivity.ACTION_WIDGET_NOTE)
+            }
+        )
         val quickAddPending = PendingIntent.getActivity(
             context, 12, quickAddIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -90,10 +102,13 @@ class NoteFlowWidget : AppWidgetProvider() {
         views.setOnClickPendingIntent(R.id.widgetEmptyState, quickAddPending)
 
         // Bottom Action 1: Record (Instant Voice Capture)
-        val recordIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra(MainActivity.EXTRA_WIDGET_ACTION, MainActivity.ACTION_WIDGET_RECORD)
-        }
+        val recordIntent = com.noteflowai.app.security.InternalIntentAuth.authorize(
+            context,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(MainActivity.EXTRA_WIDGET_ACTION, MainActivity.ACTION_WIDGET_RECORD)
+            }
+        )
         val recordPending = PendingIntent.getActivity(
             context, 1, recordIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -101,10 +116,13 @@ class NoteFlowWidget : AppWidgetProvider() {
         views.setOnClickPendingIntent(R.id.widgetRecordBtn, recordPending)
 
         // Bottom Action 2: New Note
-        val noteIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra(MainActivity.EXTRA_WIDGET_ACTION, MainActivity.ACTION_WIDGET_NOTE)
-        }
+        val noteIntent = com.noteflowai.app.security.InternalIntentAuth.authorize(
+            context,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(MainActivity.EXTRA_WIDGET_ACTION, MainActivity.ACTION_WIDGET_NOTE)
+            }
+        )
         val notePending = PendingIntent.getActivity(
             context, 2, noteIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -112,10 +130,13 @@ class NoteFlowWidget : AppWidgetProvider() {
         views.setOnClickPendingIntent(R.id.widgetNoteBtn, notePending)
 
         // Bottom Action 3: Ask AI (On-Device RAG Chat)
-        val chatIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra(MainActivity.EXTRA_WIDGET_ACTION, MainActivity.ACTION_WIDGET_CHAT)
-        }
+        val chatIntent = com.noteflowai.app.security.InternalIntentAuth.authorize(
+            context,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(MainActivity.EXTRA_WIDGET_ACTION, MainActivity.ACTION_WIDGET_CHAT)
+            }
+        )
         val chatPending = PendingIntent.getActivity(
             context, 3, chatIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE

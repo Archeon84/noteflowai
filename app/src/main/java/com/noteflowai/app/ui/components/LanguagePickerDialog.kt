@@ -53,14 +53,14 @@ fun LanguagePickerDialog(
     onDismiss: () -> Unit
 ) {
     var query by remember { mutableStateOf("") }
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val resources = androidx.compose.ui.platform.LocalResources.current
 
-    val langList: List<TLang> = remember(query) {
+    val langList: List<TLang> = remember(query, resources) {
         val q = query.trim().lowercase()
         TRANSLATION_LANGS.filter { it.code !in excludeCodes }.filter {
             q.isEmpty() ||
                 it.code.contains(q) ||
-                context.getString(it.displayRes).lowercase().contains(q)
+                resources.getString(it.displayRes).lowercase().contains(q)
         }
     }
 

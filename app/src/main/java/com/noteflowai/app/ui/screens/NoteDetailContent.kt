@@ -57,6 +57,7 @@ fun NoteDetailContent(
     animatedVisibilityScope: AnimatedVisibilityScope? = null
 ) {
     val selectedNote by viewModel.selectedNote.collectAsStateWithLifecycle()
+    val savedNotes by viewModel.savedNotes.collectAsStateWithLifecycle()
     val isSpeaking by viewModel.isSpeaking.collectAsStateWithLifecycle()
     val isProcessingAi by viewModel.isProcessingAi.collectAsStateWithLifecycle()
     val aiProcessingStep by viewModel.aiProcessingStep.collectAsStateWithLifecycle()
@@ -677,7 +678,7 @@ fun NoteDetailContent(
                                             verticalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
                                             connectedNotes.forEach { (connFileName, strength) ->
-                                                val connNote = viewModel.savedNotes.value.find { it.fileName == connFileName }
+                                                val connNote = savedNotes.find { it.fileName == connFileName }
                                                 val displayTitle = connNote?.fileName?.noteDisplayTitle() ?: connFileName.noteDisplayTitle()
                                                 val strengthLabel = when {
                                                     strength >= 0.8f -> stringResource(R.string.note_connection_strong)

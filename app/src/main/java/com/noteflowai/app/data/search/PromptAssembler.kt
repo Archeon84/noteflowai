@@ -77,7 +77,7 @@ class PromptAssembler {
         // Select candidates that fit within token budget in relevance rank order
         val candidates = mutableListOf<AssembledCandidate>()
         val perExcerptBudget = if (results.isNotEmpty()) {
-            (tokenBudget / results.size).coerceIn(600, EXCERPT_MAX_CHARS)
+            (tokenBudget / results.size).coerceIn(1000, EXCERPT_MAX_CHARS)
         } else {
             EXCERPT_MAX_CHARS
         }
@@ -139,7 +139,7 @@ class PromptAssembler {
                     noteFileName = item.result.sourceId,
                     noteTitle = item.title,
                     relevanceScore = item.result.score,
-                    excerpt = item.snippetText.take(500),
+                    excerpt = item.snippetText.take(1500),
                     source = item.result.metadata?.get("type") ?: "memory",
                     retrievalReasons = item.reasons,
                     concepts = emptyList()
@@ -225,7 +225,12 @@ class PromptAssembler {
                 "- Cite the specific notes or decisions involved\n" +
                 "- Be conservative - only flag clear contradictions"
             }
-            else -> ""
+            else -> {
+                "\nWhen answering from retrieved notes:\n" +
+                "- Copy numbers, dates, codes, and identifiers EXACTLY as written in the note text.\n" +
+                "- Do NOT confuse different numbers or dates (e.g. Identity Card / IC numbers, phone numbers, and birth dates are distinct fields).\n" +
+                "- Never substitute metadata timestamps (Created/Modified) for facts stated within note bodies."
+            }
         }
     }
 

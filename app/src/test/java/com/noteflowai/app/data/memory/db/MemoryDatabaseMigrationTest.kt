@@ -1,6 +1,7 @@
 package com.noteflowai.app.data.memory.db
 
 import androidx.room.testing.MigrationTestHelper
+import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
@@ -29,7 +30,13 @@ class MemoryDatabaseMigrationTest {
         InstrumentationRegistry.getInstrumentation(),
         MemoryDatabase::class.java,
         emptyList(),
-        FrameworkSQLiteOpenHelperFactory()
+        SupportSQLiteOpenHelper.Factory { config ->
+            val delegate = FrameworkSQLiteOpenHelperFactory().create(config)
+            val resolvedPath = config.name?.let { config.context.getDatabasePath(it).absolutePath }
+            if (resolvedPath == null) delegate else object : SupportSQLiteOpenHelper by delegate {
+                override val databaseName: String = resolvedPath
+            }
+        }
     )
 
     @Test

@@ -1,12 +1,22 @@
 package com.noteflowai.app.data.network
 
+import com.noteflowai.app.data.NetworkModule
 import okhttp3.*
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
+import kotlin.concurrent.thread
 
 class LocalOnlyNetworkInterceptorTest {
+
+    @After
+    fun tearDown() {
+        NetworkModule.setLocalOnlyChecker { false }
+    }
 
     private fun createChain(url: String, interceptor: LocalOnlyNetworkInterceptor): Response {
         val request = Request.Builder().url(url).build()
@@ -65,5 +75,55 @@ class LocalOnlyNetworkInterceptorTest {
         val interceptor = LocalOnlyNetworkInterceptor(isLocalOnlyProvider = { false })
         val response = createChain("https://api.openai.com/v1/chat/completions", interceptor)
         assertEquals(200, response.code)
+    }
+
+    @Test
+    fun `okhttp network interceptor blocks loopback redirect to external host in local-only mode`() {
+        NetworkModule.setLocalOnlyChecker { true }
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            val port = server.localPort
+            val serverThread = thread {
+                server.accept().use { client ->
+                    val input = client.getInputStream().bufferedReader()
+                    while (true) {
+                        val line = input.readLine() ?: break
+                        if (line.isEmpty()) break
+                    }
+                    val resp = "HTTP/1.1 302 Found\r\nLocation: https://evil.example/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    client.getOutputStream().write(resp.toByteArray(Charsets.US_ASCII))
+                    client.getOutputStream().flush()
+                }
+            }
+            val client = NetworkModule.newClientBuilder().build()
+            val request = Request.Builder().url("http://127.0.0.1:$port/redirect").build()
+            assertThrows(LocalOnlyBlockedException::class.java) {
+                client.newCall(request).execute()
+            }
+            serverThread.join(2000)
+        }
+    }
+
+    @Test
+    fun `openCheckedConnection blocks loopback redirect to external host in local-only mode`() {
+        NetworkModule.setLocalOnlyChecker { true }
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            val port = server.localPort
+            val serverThread = thread {
+                server.accept().use { client ->
+                    val input = client.getInputStream().bufferedReader()
+                    while (true) {
+                        val line = input.readLine() ?: break
+                        if (line.isEmpty()) break
+                    }
+                    val resp = "HTTP/1.1 302 Found\r\nLocation: https://evil.example/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    client.getOutputStream().write(resp.toByteArray(Charsets.US_ASCII))
+                    client.getOutputStream().flush()
+                }
+            }
+            assertThrows(LocalOnlyBlockedException::class.java) {
+                NetworkModule.openCheckedConnection("http://127.0.0.1:$port/redirect")
+            }
+            serverThread.join(2000)
+        }
     }
 }
