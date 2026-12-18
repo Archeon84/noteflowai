@@ -53,7 +53,7 @@ class TemporalIndex(private val extractor: ConceptExtractor) {
         val file = getFile(context)
         if (!file.exists()) return false
         return try {
-            val raw = file.readText()
+            val raw = com.noteflowai.app.security.EncryptedFileStore.readText(file)
             val type = object : TypeToken<Map<String, List<ConceptAppearance>>>() {}.type
             appearances = gson.fromJson(raw, type) ?: emptyMap()
             Log.i(TAG, "Loaded temporal index: ${appearances.size} concepts")
@@ -67,8 +67,7 @@ class TemporalIndex(private val extractor: ConceptExtractor) {
     fun persistToDisk(context: Context) {
         val file = getFile(context)
         try {
-            file.parentFile?.mkdirs()
-            file.writeText(gson.toJson(appearances))
+            com.noteflowai.app.security.EncryptedFileStore.writeText(file, gson.toJson(appearances))
             Log.i(TAG, "Persisted temporal index: ${appearances.size} concepts")
         } catch (e: Exception) {
             Log.w(TAG, "Failed to persist temporal index: ${e.message}")

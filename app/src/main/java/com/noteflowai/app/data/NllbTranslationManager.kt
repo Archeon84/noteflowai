@@ -798,17 +798,9 @@ class NllbTranslationManager(private val context: Context) {
 
     private fun getUrlSize(urlString: String): Long {
         return try {
-            val conn = com.noteflowai.app.data.NetworkModule.openCheckedConnection(
-                urlString = urlString,
-                method = "HEAD",
-                connectTimeoutMs = 10000,
-                readTimeoutMs = 10000
-            )
-            val responseCode = conn.responseCode
-            val size = conn.contentLengthLong
-            conn.disconnect()
-            if (responseCode == HttpURLConnection.HTTP_OK && size > 0) size
-            else throw Exception("HTTP $responseCode for $urlString")
+            ModelDownloader.validateModelUrl(urlString)
+            val size = ModelDownloader.getContentLength(urlString)
+            if (size > 0) size else throw Exception("Missing Content-Length for $urlString")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to get URL size: $urlString", e)
             throw Exception("Cannot reach model file: ${URL(urlString).path}")
@@ -821,44 +813,14 @@ class NllbTranslationManager(private val context: Context) {
         expectedSize: Long = -1L,
         onBytes: (Long) -> Unit
     ) {
-        val conn = com.noteflowai.app.data.NetworkModule.openCheckedConnection(
-            urlString = urlString,
-            method = "GET",
-            connectTimeoutMs = 30000,
-            // Large models (1GB+) over a slow CDN can take many minutes; do not
-            // let the socket idle-timeout kill an in-progress transfer.
-            readTimeoutMs = 0
+        ModelDownloader.download(
+            url = urlString,
+            destFile = targetFile,
+            expectedSha256 = null,
+            onProgress = onBytes
         )
-
-        val code_unused = conn.responseCode
-        if (code_unused != HttpURLConnection.HTTP_OK) {
-            conn.disconnect()
-            throw Exception("HTTP $code_unused downloading $urlString")
-        }
-
-        var input: java.io.InputStream? = null
-        var output: FileOutputStream? = null
-        val buffer = ByteArray(8192)
-        var read: Int
-        var total = 0L
-
-        try {
-            input = conn.inputStream
-            output = FileOutputStream(targetFile)
-            while (input.read(buffer).also { read = it } != -1) {
-                output.write(buffer, 0, read)
-                total += read
-                onBytes(total)
-            }
-            output.flush()
-        } finally {
-            try { output?.close() } catch (_: Exception) {}
-            try { input?.close() } catch (_: Exception) {}
-            conn.disconnect()
-        }
-
-        if (expectedSize > 0 && total != expectedSize) {
-            throw Exception("Incomplete download for ${targetFile.name}: $total/$expectedSize bytes")
+        if (expectedSize > 0 && targetFile.length() != expectedSize) {
+            throw Exception("Incomplete download for ${targetFile.name}: ${targetFile.length()}/$expectedSize bytes")
         }
     }
 

@@ -197,4 +197,37 @@ class SecurityAuditPatchesTest {
         assertFalse(html.contains("javascript:alert"))
         assertFalse(html.contains("http://tracker.example/pixel.gif"))
     }
+
+    // ── Misc Audit #5: PptxGenerator XML 1.0 Control Char Stripping ──
+
+    @Test
+    fun `PptxGenerator strips invalid XML 1_0 control chars from slide XML`() {
+        val outFile = File(tempFolder.root, "deck.pptx")
+        val dirtyTitle = "Q4 Report\u000C\u000B & Plan\u0000"
+        val slides = listOf(
+            com.noteflowai.app.pptx.SlideData(
+                title = dirtyTitle,
+                bullets = listOf("Point\u000C one\u0007")
+            )
+        )
+        com.noteflowai.app.pptx.PptxGenerator.generatePptx(slides, dirtyTitle, outFile)
+
+        val entries = mutableMapOf<String, String>()
+        java.util.zip.ZipInputStream(outFile.inputStream()).use { zis ->
+            var e = zis.nextEntry
+            while (e != null) {
+                entries[e.name] = zis.readBytes().toString(Charsets.UTF_8)
+                zis.closeEntry()
+                e = zis.nextEntry
+            }
+        }
+        val slide1 = entries["ppt/slides/slide1.xml"]!!
+        val core = entries["docProps/core.xml"]!!
+        assertFalse(slide1.contains('\u000C'))
+        assertFalse(slide1.contains('\u000B'))
+        assertFalse(slide1.contains('\u0000'))
+        assertFalse(slide1.contains('\u0007'))
+        assertTrue(slide1.contains("Q4 Report &amp; Plan"))
+        assertTrue(core.contains("Q4 Report &amp; Plan"))
+    }
 }

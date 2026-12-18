@@ -25,7 +25,7 @@ object DigestStorage {
         val dateStr = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
             .format(java.util.Date(digest.generatedAt))
         val file = File(dir, "digest_$dateStr.json")
-        file.writeText(digest.toJson())
+        com.noteflowai.app.security.EncryptedFileStore.writeText(file, digest.toJson())
         Log.i(TAG, "Saved digest for $dateStr")
 
         // Cleanup old digests
@@ -41,7 +41,7 @@ object DigestStorage {
 
         return files.firstOrNull()?.let {
             try {
-                DailyDigest.fromJson(it.readText())
+                DailyDigest.fromJson(com.noteflowai.app.security.EncryptedFileStore.readText(it))
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to parse digest: ${e.message}")
                 null
@@ -56,7 +56,7 @@ object DigestStorage {
             ?.sortedByDescending { it.name }
             ?.mapNotNull { file ->
                 try {
-                    DailyDigest.fromJson(file.readText())
+                    DailyDigest.fromJson(com.noteflowai.app.security.EncryptedFileStore.readText(file))
                 } catch (e: Exception) {
                     null
                 }

@@ -207,6 +207,62 @@ private fun splitWithHeader(
     return windows
 }
 
+/**
+ * Split a parent window into fine-grained, sentence-aligned sub-windows (~80–100 tokens,
+ * default [maxSubChars] = 380) so truncating 128-token on-device embedders never drop
+ * middle-of-window facts (adapted from all-in-rag's SentenceWindowNodeParser).
+ *
+ * Callers embed each sub-window via [rankWindows] and inject the full parent [NoteWindow]
+ * for LLM generation.
+ */
+fun splitIntoSentenceSubWindows(
+    text: String,
+    maxSubChars: Int = 380,
+    maxSubWindows: Int = 6
+): List<String> {
+    val clean = text.trim()
+    if (clean.isEmpty()) return emptyList()
+    if (clean.length <= maxSubChars) return listOf(clean)
+
+    val sentences = clean.split(Regex("(?<=[.!?。！？\\n])\\s+"))
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+
+    val subWindows = mutableListOf<String>()
+    var current = StringBuilder()
+
+    for (s in sentences) {
+        if (s.length > maxSubChars) {
+            if (current.isNotEmpty()) {
+                subWindows.add(current.toString().trim())
+                current = StringBuilder()
+            }
+            var start = 0
+            while (start < s.length) {
+                val end = (start + maxSubChars).coerceAtMost(s.length)
+                subWindows.add(s.substring(start, end).trim())
+                start = end
+            }
+            continue
+        }
+        if (current.isNotEmpty() && current.length + 1 + s.length > maxSubChars) {
+            subWindows.add(current.toString().trim())
+            current = StringBuilder(s)
+        } else {
+            if (current.isNotEmpty()) current.append(' ')
+            current.append(s)
+        }
+    }
+    if (current.isNotBlank()) subWindows.add(current.toString().trim())
+
+    if (subWindows.size <= maxSubWindows) return subWindows
+    // Evenly sample across the parent window so head, middle, and tail are all covered
+    return (0 until maxSubWindows).map { i ->
+        val idx = (i * (subWindows.size - 1)) / (maxSubWindows - 1).coerceAtLeast(1)
+        subWindows[idx]
+    }.distinct()
+}
+
 /** Cosine similarity over raw float vectors (embeddings are L2-normalized). */
 fun cosineSimilarityVec(a: FloatArray, b: FloatArray): Float {
     var dot = 0f

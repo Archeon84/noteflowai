@@ -57,6 +57,11 @@ class NoteFlowAIApplication : Application() {
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             try {
                 val dir = File(filesDir, "crashlogs").also { it.mkdirs() }
+                val existingLogs = dir.listFiles()
+                    ?.filter { it.isFile && it.name.startsWith("crash_") }
+                    ?.sortedByDescending { it.lastModified() }
+                    .orEmpty()
+                existingLogs.drop(9).forEach { runCatching { it.delete() } }
                 val file = File(dir, "crash_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.txt")
                 PrintWriter(file).use { pw ->
                     pw.println("Thread: ${thread.name} (${thread.id})")

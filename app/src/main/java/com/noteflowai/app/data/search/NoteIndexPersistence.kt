@@ -47,6 +47,8 @@ object NoteIndexPersistence {
         val categoryTF: Map<String, Float>,
         val previewTF: Map<String, Float>,
         val contentTF: Map<String, Float>,
+        val outlineTokens: List<String> = emptyList(),
+        val outlineTF: Map<String, Float> = emptyMap(),
         // Empty in pre-v9 cache files; the loader recomputes from TF maps.
         val allTokens: List<String> = emptyList(),
         val combinedLength: Int

@@ -83,10 +83,21 @@ fun PrivacyDashboardScreen(
                 try {
                     val inputStream = context.contentResolver.openInputStream(it)
                     val tempFile = File(context.cacheDir, "picked_restore_${System.currentTimeMillis()}.zip")
+                    val maxBytes = com.noteflowai.app.data.BackupManager.MAX_RESTORE_TOTAL_BYTES
                     withContext(Dispatchers.IO) {
+                        var totalBytes = 0L
                         inputStream?.use { input ->
                             FileOutputStream(tempFile).use { output ->
-                                input.copyTo(output)
+                                val buf = ByteArray(8192)
+                                while (true) {
+                                    val read = input.read(buf)
+                                    if (read == -1) break
+                                    totalBytes += read
+                                    if (totalBytes > maxBytes) {
+                                        throw IllegalArgumentException("Backup file exceeds maximum allowed size")
+                                    }
+                                    output.write(buf, 0, read)
+                                }
                             }
                         }
                     }
@@ -95,7 +106,9 @@ fun PrivacyDashboardScreen(
                     val headerBytes = ByteArray(7)
                     val isEncrypted = withContext(Dispatchers.IO) {
                         val read = tempFile.inputStream().use { fis -> fis.read(headerBytes) }
-                        read == 7 && String(headerBytes, Charsets.US_ASCII) == "NFENC01"
+                        val magic = if (read == 7) String(headerBytes, Charsets.US_ASCII) else ""
+                        magic == com.noteflowai.app.data.BackupManager.MAGIC_HEADER ||
+                            magic == com.noteflowai.app.data.BackupManager.MAGIC_HEADER_V2
                     }
 
                     if (isEncrypted) {
@@ -549,7 +562,7 @@ NoteFlow AI is built with a strict Privacy-First, Zero-Telemetry, and Offline-Fi
 3. Data Storage & Encryption
 • Memory Database (memory_layer.db): Source segments, embeddings, entities, decisions, commitments, and timeline entries are encrypted at rest with SQLCipher AES-256 backed by Android Keystore.
 • API Keys (noteflow_secure_prefs): Encrypted via AndroidX Security Crypto (AES256-SIV / AES256-GCM).
-• Raw Files & Backups: Notes, recordings, and chats are stored in OS-sandboxed internal storage (filesDir). Password-protected backups (.enc.zip) use AES-256-GCM (PBKDF2-HMAC-SHA256, 600,000 iterations).
+• Raw Files & Backups: Notes, recordings, and chats are encrypted at rest in OS-sandboxed internal storage (filesDir) via Android KeyStore AES-256-GCM. Password-protected backups (.enc.zip) use AES-256-GCM (PBKDF2-HMAC-SHA256, 100,000 iterations).
 • OS Backup Exclusion: Sensitive databases and keys are excluded from Android cloud and ADB backups.
 
 4. Optional Cloud Integrations (Disabled by Default)

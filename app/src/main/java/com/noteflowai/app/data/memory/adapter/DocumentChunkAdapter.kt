@@ -4,7 +4,8 @@ import com.google.gson.Gson
 import com.noteflowai.app.data.document.DocumentMetadata
 import com.noteflowai.app.data.memory.model.SourceSegment
 import com.noteflowai.app.data.memory.model.SourceType
-import java.util.UUID
+import com.noteflowai.app.data.search.TableBudgetUtils
+import java.security.MessageDigest
 
 /**
  * Adapts imported document text into SourceSegments.
@@ -16,6 +17,25 @@ import java.util.UUID
 object DocumentChunkAdapter {
 
     private const val MAX_CHUNK_CHARS = 2000
+
+    /**
+     * Generate a deterministic, document-scoped chunk ID (RAG-Anything `modal_chunk_id` pattern).
+     * Identical content in two different documents produces distinct IDs so deleting one
+     * document never orphans or collides with the other, while re-importing is idempotent.
+     */
+    fun scopedChunkId(prefix: String, sourceId: String, blockId: String, content: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("$sourceId\u0000$blockId\u0000$content".toByteArray(Charsets.UTF_8))
+            .take(8)
+            .joinToString("") { "%02x".format(it) }
+        return "${prefix}_${sourceId}_${blockId}_$digest"
+    }
+
+    private fun detectModality(text: String, format: String): String = when {
+        TableBudgetUtils.containsMarkdownTable(text) -> "table"
+        format.equals("pdf", ignoreCase = true) -> "pdf_text"
+        else -> "document_text"
+    }
 
     /**
      * Create SourceSegments from an extracted document.
@@ -79,16 +99,21 @@ object DocumentChunkAdapter {
             }
             return bodies.flatMapIndexed { index, (pageNumber, body) ->
                 splitLongBody(body).mapIndexed { chunkIndex, chunk ->
+                    val blockId = "page${pageNumber}_c$chunkIndex"
                     SourceSegment(
-                        id = "pdf_${sourceId}_page${pageNumber}_${UUID.randomUUID()}",
+                        id = scopedChunkId("pdf", sourceId, blockId, chunk),
                         sourceId = sourceId,
                         sourceType = SourceType.PDF,
                         text = chunk,
                         normalizedText = chunk.lowercase(),
                         pageNumber = pageNumber,
-                        blockId = "page${pageNumber}_c$chunkIndex",
+                        blockId = blockId,
                         isOriginalContent = true,
-                        metadataJson = metadataJson(metadata, "pdf", mapOf("chunkIndex" to index))
+                        metadataJson = metadataJson(
+                            metadata,
+                            "pdf",
+                            mapOf("chunkIndex" to index, "modality" to detectModality(chunk, "pdf"))
+                        )
                     )
                 }
             }
@@ -144,19 +169,21 @@ object DocumentChunkAdapter {
             .filter { it.isNotBlank() }
 
         if (paragraphs.isEmpty()) {
+            val clean = text.trim()
             return listOf(
                 SourceSegment(
-                    id = "${format}_${sourceId}_full_${UUID.randomUUID()}",
+                    id = scopedChunkId(format, sourceId, "full", clean),
                     sourceId = sourceId,
                     sourceType = when (format.lowercase()) {
                         "pdf" -> SourceType.PDF
                         "html" -> SourceType.DOCUMENT
                         else -> SourceType.DOCUMENT
                     },
-                    text = text.trim(),
-                    normalizedText = text.trim().lowercase(),
+                    text = clean,
+                    normalizedText = clean.lowercase(),
+                    blockId = "full",
                     isOriginalContent = true,
-                    metadataJson = metadataJson(metadata, format)
+                    metadataJson = metadataJson(metadata, format, mapOf("modality" to detectModality(clean, format)))
                 )
             )
         }
@@ -184,15 +211,20 @@ object DocumentChunkAdapter {
         }
 
         return merged.mapIndexed { index, chunk ->
+            val blockId = "chunk_$index"
             SourceSegment(
-                id = "${format}_${sourceId}_c${index}_${UUID.randomUUID()}",
+                id = scopedChunkId(format, sourceId, blockId, chunk),
                 sourceId = sourceId,
                 sourceType = sourceType,
                 text = chunk,
                 normalizedText = chunk.lowercase(),
-                    blockId = "chunk_$index",
-                    isOriginalContent = true,
-                    metadataJson = metadataJson(metadata, format, mapOf("chunkIndex" to index))
+                blockId = blockId,
+                isOriginalContent = true,
+                metadataJson = metadataJson(
+                    metadata,
+                    format,
+                    mapOf("chunkIndex" to index, "modality" to detectModality(chunk, format))
+                )
             )
         }
     }

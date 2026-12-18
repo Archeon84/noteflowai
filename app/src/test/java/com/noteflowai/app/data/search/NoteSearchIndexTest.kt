@@ -212,4 +212,41 @@ class NoteSearchIndexTest {
         assertEquals("research_paper.txt", results[0].fileName)
         assertTrue(results[0].excerpt.contains("quantumentanglement"))
     }
+
+    @Test
+    fun `tokenize and search support CJK and accented unicode text`() {
+        index.rebuildIndex(
+            listOf(
+                note("meeting_cn.txt", "下周会议讨论数据库迁移方案与预算"),
+                note("recipe_de.txt", "Müller empfiehlt frisch gebrühten Café mit Zimt"),
+                note("other.txt", "Grocery shopping list apples milk")
+            )
+        )
+
+        val cnResults = index.search("数据库迁移")
+        assertEquals(1, cnResults.size)
+        assertEquals("meeting_cn.txt", cnResults[0].fileName)
+
+        val unicodeResults = index.search("Müller Café")
+        assertEquals(1, unicodeResults.size)
+        assertEquals("recipe_de.txt", unicodeResults[0].fileName)
+    }
+
+    @Test
+    fun `outline summary field boosts parent notes matching markdown headings`() {
+        index.rebuildIndex(
+            listOf(
+                note("body_only.txt", "Some paragraph mentioning kubernetes deployment in passing."),
+                note(
+                    "outline_doc.txt",
+                    "# Kubernetes Deployment\n## Cluster Setup\nSome paragraph mentioning kubernetes deployment in passing."
+                )
+            )
+        )
+
+        val results = index.search("kubernetes deployment", maxResults = 2)
+        assertEquals(2, results.size)
+        assertEquals("outline_doc.txt", results[0].fileName)
+        assertTrue("outline" in results[0].matchedFields)
+    }
 }

@@ -1,26 +1,19 @@
 package com.noteflowai.app.data.memory.adapter
 
+import com.google.gson.Gson
 import com.noteflowai.app.data.memory.model.SourceSegment
 import com.noteflowai.app.data.memory.model.SourceType
-import java.util.UUID
 
 /**
- * Adapts OCR-extracted text into SourceSegments.
- *
- * OCR text comes from ML Kit text recognition via the ScanScreen.
- * Each OCR scan produces a single block of text; if the result contains
- * multiple detected text blocks, they can be split by line breaks.
+ * Adapts OCR-extracted (and optionally context-enriched) text into [SourceSegment]s
+ * with deterministic document-scoped chunk IDs and explicit modality metadata.
  */
 object OcrBlockAdapter {
 
+    private val gson = Gson()
+
     /**
      * Create a SourceSegment from OCR-extracted text.
-     *
-     * @param sourceId The image file name or identifier.
-     * @param text The OCR-extracted text.
-     * @param language The language used for OCR recognition.
-     * @param imageUri Optional URI of the source image.
-     * @return A SourceSegment, or null if text is blank.
      */
     fun adapt(
         sourceId: String,
@@ -29,23 +22,26 @@ object OcrBlockAdapter {
         imageUri: String? = null
     ): SourceSegment? {
         if (text.isBlank()) return null
+        val clean = text.trim()
+        val blockId = "ocr_full"
+        val meta = mutableMapOf<String, Any?>("modality" to "ocr_image")
+        if (!imageUri.isNullOrBlank()) meta["imageUri"] = imageUri
 
         return SourceSegment(
-            id = "ocr_${sourceId}_${UUID.randomUUID()}",
+            id = DocumentChunkAdapter.scopedChunkId("ocr", sourceId, blockId, clean),
             sourceId = sourceId,
             sourceType = SourceType.OCR,
-            text = text.trim(),
-            normalizedText = text.trim().lowercase(),
-            blockId = "ocr_full",
+            text = clean,
+            normalizedText = clean.lowercase(),
+            blockId = blockId,
             language = language,
             isOriginalContent = true,
-            metadataJson = imageUri?.let { """{"imageUri":"$it"}""" }
+            metadataJson = gson.toJson(meta)
         )
     }
 
     /**
-     * Create multiple SourceSegments by splitting OCR text into lines/blocks.
-     * Useful when OCR detects multiple distinct text regions.
+     * Create multiple SourceSegments by splitting OCR text into blocks.
      */
     fun adaptByBlock(
         sourceId: String,
@@ -65,16 +61,22 @@ object OcrBlockAdapter {
         }
 
         return blocks.mapIndexed { index, block ->
+            val blockId = "ocr_block_$index"
+            val meta = mutableMapOf<String, Any?>(
+                "modality" to "ocr_image",
+                "blockIndex" to index,
+                "imageUri" to imageUri
+            )
             SourceSegment(
-                id = "ocr_${sourceId}_b${index}_${UUID.randomUUID()}",
+                id = DocumentChunkAdapter.scopedChunkId("ocr", sourceId, blockId, block),
                 sourceId = sourceId,
                 sourceType = SourceType.OCR,
                 text = block,
                 normalizedText = block.lowercase(),
-                blockId = "ocr_block_$index",
+                blockId = blockId,
                 language = language,
                 isOriginalContent = true,
-                metadataJson = """{"imageUri":${imageUri?.let { "\"$it\"" } ?: "null"},"blockIndex":$index}"""
+                metadataJson = gson.toJson(meta)
             )
         }
     }

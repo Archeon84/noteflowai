@@ -112,12 +112,8 @@ class EmbeddingIndex {
         if (!file.exists()) return false
 
         return try {
-            val wrapped = java.io.BufferedReader(
-                java.io.InputStreamReader(java.io.FileInputStream(file), Charsets.UTF_8),
-                32768
-            ).use { reader ->
-                gson.fromJson(reader, PersistedIndex::class.java)
-            }
+            val raw = com.noteflowai.app.security.EncryptedFileStore.readText(file)
+            val wrapped = gson.fromJson(raw, PersistedIndex::class.java)
             if (wrapped == null || !isKnownFingerprint(wrapped.fingerprint)) {
                 Log.i(TAG, "Stale embeddings (unknown fingerprint) — will re-embed")
                 clear()
@@ -156,9 +152,7 @@ class EmbeddingIndex {
         val data = synchronized(writeLock) {
             PersistedIndex(fingerprint, entries.values)
         }
-        if (com.noteflowai.app.data.AtomicJsonFile.writeStream(file) { writer ->
-            gson.toJson(data, writer)
-        }) {
+        if (com.noteflowai.app.security.EncryptedFileStore.writeText(file, gson.toJson(data))) {
             synchronized(writeLock) { activeFingerprint = fingerprint }
             Log.i(TAG, "Persisted ${entries.size} embeddings (${file.length()} bytes)")
         }

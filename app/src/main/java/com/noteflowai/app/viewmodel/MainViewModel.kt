@@ -3667,6 +3667,62 @@ Rules:
                                 "chatJob: system prompt built, ragSources=${ragSources.size}, ragTitles=${ragSources.map { it.noteTitle }}"
                             )
 
+                            val cacheModelId = if (isLocalEngine) {
+                                "local:${settingsManager.localLlmModelIdBlocking}"
+                            } else {
+                                "$cfgProvider:$cfgModel"
+                            }
+                            val cacheAttachmentSha = when {
+                                !extractedAttachmentText.isNullOrBlank() ->
+                                    com.noteflowai.app.data.importer.MediaParseCache.computeSha256(
+                                        extractedAttachmentText.byteInputStream()
+                                    )
+                                !base64Image.isNullOrBlank() ->
+                                    com.noteflowai.app.data.importer.MediaParseCache.computeSha256(
+                                        base64Image.byteInputStream()
+                                    )
+                                else -> null
+                            }
+                            val isCacheEligible = isNotesRecallMode &&
+                                !effectiveGroundedChat &&
+                                updatedMessages.count { it.role == "user" } == 1 &&
+                                text.isNotBlank()
+                            val cacheQueryVec = if (isCacheEligible && onDeviceEmbedderReady && onDeviceEmbedder.isReady()) {
+                                runCatching { onDeviceEmbedder.embed(text) }.getOrNull()
+                            } else null
+
+                            if (isCacheEligible) {
+                                val hit = ragQueryCache.get(
+                                    query = text,
+                                    modelId = cacheModelId,
+                                    queryEmbedding = cacheQueryVec,
+                                    attachmentSha256 = cacheAttachmentSha
+                                )
+                                if (hit != null) {
+                                    Log.d("MainViewModel", "RagQueryCache HIT (${hit.matchType}, sim=${hit.similarity})")
+                                    val cachedTrace = ragTraceStore.recordTrace(
+                                        com.noteflowai.app.data.search.RagTraceStore.RagTurnTrace(
+                                            rawQuery = text,
+                                            cacheHit = true,
+                                            resultCount = ragSources.size,
+                                            retrievedSourceIds = hit.entry.sourceIds,
+                                            preCallDecision = "CACHE_${hit.matchType.name}",
+                                            responsePreview = hit.entry.responseText.take(240)
+                                        )
+                                    )
+                                    lastRagTraceId = cachedTrace.traceId
+                                    withContext(Dispatchers.Main) {
+                                        _streamingContent.value = null
+                                        _chatMessages.value = updatedMessages + aiMsg.copy(
+                                            content = hit.entry.responseText,
+                                            ragSources = ragSources.ifEmpty { null }
+                                        )
+                                        saveCurrentChat(_chatMessages.value)
+                                    }
+                                    return@chatBlock
+                                }
+                            }
+
                             // ── Stream + grounded validation (retry once on unsupported claims) ──
                             var finalResponse = ""
                             var toolCallMarker: String? = null
@@ -4180,6 +4236,20 @@ Rules:
                                 val displayContent = postHocContent.ifBlank {
                                     getApplication<Application>().getString(R.string.chat_empty_response)
                                 }
+                                if (isCacheEligible &&
+                                    displayContent.isNotBlank() &&
+                                    !OfflineRagPromptBuilder.isRefusalResponse(displayContent) &&
+                                    groundedDisposition != "UNRESPONSIVE"
+                                ) {
+                                    ragQueryCache.put(
+                                        query = text,
+                                        modelId = cacheModelId,
+                                        responseText = displayContent,
+                                        sourceIds = ragSources.map { it.noteFileName }.distinct(),
+                                        queryEmbedding = cacheQueryVec,
+                                        attachmentSha256 = cacheAttachmentSha
+                                    )
+                                }
                                 val effectiveAnswerId = groundedAnswerId ?: if (ragSources.isNotEmpty()) {
                                     java.util.UUID.randomUUID().toString()
                                 } else null
@@ -4457,7 +4527,14 @@ Rules:
                             Log.d("MainViewModel", "QP: parsing query (${searchQuery.length} chars)")
                             val qpStartMs = android.os.SystemClock.elapsedRealtime()
                             val priorRephrasedTrace = ragTraceStore.detectImplicitRephrase(rawUserQuestion)
-                            val plan = queryParser!!.parse(searchQuery)
+                            val plan = if (onDeviceEmbedderReady && onDeviceEmbedder.isReady()) {
+                                queryParser!!.parseWithEmbeddingFallback(
+                                    query = searchQuery,
+                                    embed = { text -> onDeviceEmbedder.embed(text) }
+                                )
+                            } else {
+                                queryParser!!.parse(searchQuery)
+                            }
                             Log.d(
                                 "MainViewModel",
                                 "QP: intent=${plan.intent}, dateFrom=${plan.dateFrom}, entityCount=${plan.entities.size}"
@@ -5270,11 +5347,11 @@ Rules:
                 }
                 _longTaskStatus.value = "Finding relevant parts…"
                 val windowVecs = windows.map { w ->
-                    // Score each window by head and tail slices
-                    listOfNotNull(
-                        onDeviceEmbedder.embed(w.text.take(900)),
-                        onDeviceEmbedder.embed(w.text.takeLast(900))
-                    )
+                    // Decoupled sentence-window indexing (all-in-rag pattern): embed focused
+                    // ~380-char sentence sub-windows across the entire window so 128-token
+                    // truncation never misses middle facts, then inject the full parent window.
+                    val subWindows = com.noteflowai.app.data.search.splitIntoSentenceSubWindows(w.text)
+                    subWindows.mapNotNull { sub -> onDeviceEmbedder.embed(sub) }
                 }
                 val topIdx = com.noteflowai.app.data.search.rankWindows(queryVec, windowVecs)
                     .take(activeLocalLlmConfig.offlineLongNoteMaxWindows).sorted()
@@ -5637,20 +5714,16 @@ Rules:
             lastDeletedNote = null   // window expired — no more undo possible
         }
 
-        // Read full content in background for better undo experience
+        // Read full content BEFORE deleting from disk (serialized in one coroutine so delete never races readNote).
         viewModelScope.launch(Dispatchers.IO) {
             val fullContent = try {
-                noteRepository.readNote(note.fileName)
+                if (note.content.isNotBlank()) note.content else noteRepository.readNote(note.fileName)
             } catch (_: Exception) {
-                ""
+                note.content
             }
             if (lastDeletedNote?.fileName == note.fileName) {
                 lastDeletedNote = note.copy(content = fullContent)
             }
-        }
-
-        // Actually delete from disk now (no delayed job, no race conditions)
-        viewModelScope.launch(Dispatchers.IO) {
             noteRepository.deleteNote(note.fileName)
             if (_selectedNote.value?.fileName == note.fileName) {
                 _selectedNote.value = null
@@ -6373,7 +6446,7 @@ CRITICAL INSTRUCTIONS:
     fun renameNoteTitle(note: NoteFile, newTitle: String) {
         viewModelScope.launch(Dispatchers.IO) {
             val oldName = note.fileName
-            val newName = if (newTitle.endsWith(".txt")) newTitle else "$newTitle.txt"
+            val newName = NoteRepository.toJsonNoteFileName(newTitle)
             noteRepository.renameNote(oldName, newName)
             if (_selectedNote.value?.fileName == oldName) {
                 _selectedNote.value = _selectedNote.value?.copy(fileName = newName)
@@ -6384,7 +6457,7 @@ CRITICAL INSTRUCTIONS:
 
     fun updateNoteTitle(title: String) {
         val note = _selectedNote.value ?: return
-        val newTitle = if (title.endsWith(".txt")) title else "$title.txt"
+        val newTitle = NoteRepository.toJsonNoteFileName(title)
         val oldName = note.fileName
         if (oldName == newTitle) return
         viewModelScope.launch(Dispatchers.IO) {

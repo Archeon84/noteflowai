@@ -57,6 +57,10 @@ object PrivacyCacheUtils {
             }
         }
         undoBackupFiles(context).forEach { total += it.length() }
+        val crashDir = File(context.filesDir, "crashlogs")
+        if (crashDir.exists()) {
+            crashDir.listFiles()?.filter { it.isFile }?.forEach { total += it.length() }
+        }
         return total
     }
 
@@ -79,6 +83,15 @@ object PrivacyCacheUtils {
             val len = file.length()
             if (file.delete()) {
                 deletedBytes += len
+            }
+        }
+        val crashDir = File(context.filesDir, "crashlogs")
+        if (crashDir.exists()) {
+            crashDir.listFiles()?.filter { it.isFile }?.forEach { file ->
+                val len = file.length()
+                if (file.delete()) {
+                    deletedBytes += len
+                }
             }
         }
         return deletedBytes

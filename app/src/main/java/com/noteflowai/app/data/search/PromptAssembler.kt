@@ -95,7 +95,16 @@ class PromptAssembler {
             } else {
                 text.take(8000)
             }
-            val snippet = if (queryTokens.isNotEmpty()) {
+            val snippet = if (TableBudgetUtils.containsMarkdownTable(candidateText) &&
+                candidateText.length > perExcerptBudget
+            ) {
+                SmartSnippetExtractor.SmartSnippet(
+                    text = TableBudgetUtils.truncatePreservingTables(candidateText, perExcerptBudget),
+                    score = result.score,
+                    sentenceIndex = 0,
+                    isPartial = true
+                )
+            } else if (queryTokens.isNotEmpty()) {
                 smartSnippetExtractor.extract(candidateText, queryTokens, maxSnippetLength = perExcerptBudget)
             } else {
                 SmartSnippetExtractor.SmartSnippet(
@@ -106,10 +115,16 @@ class PromptAssembler {
                 )
             }
 
-            // Check token budget: if snippet exceeds current budget, truncate if we can fit at least 250 chars
+            // Check token budget: if snippet exceeds current budget, truncate cleanly
+            // (preserving Markdown table headers/rows if present) when >= 250 chars fit.
             val snippetText = if (snippet.text.length + 100 > tokenBudget) {
                 if (tokenBudget >= 250) {
-                    snippet.text.take(tokenBudget - 100).trimEnd() + "..."
+                    val budget = tokenBudget - 100
+                    if (TableBudgetUtils.containsMarkdownTable(snippet.text)) {
+                        TableBudgetUtils.truncatePreservingTables(snippet.text, budget)
+                    } else {
+                        snippet.text.take(budget).trimEnd() + "..."
+                    }
                 } else {
                     null
                 }

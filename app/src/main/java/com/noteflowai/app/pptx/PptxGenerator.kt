@@ -294,7 +294,17 @@ $contentElements
     }
 
     private fun escapeXml(text: String): String {
-        return text.replace("&", "&amp;")
+        // Strip XML 1.0 forbidden control characters (e.g. PDF form-feed 0x0C, vertical tab 0x0B)
+        // before escaping XML entities so generated .pptx files are never rejected by PowerPoint.
+        val sanitized = buildString(text.length) {
+            for (ch in text) {
+                val code = ch.code
+                val validXmlChar = code == 0x9 || code == 0xA || code == 0xD ||
+                    (code in 0x20..0xD7FF) || (code in 0xE000..0xFFFD)
+                if (validXmlChar) append(ch)
+            }
+        }
+        return sanitized.replace("&", "&amp;")
             .replace("<", "&lt;")
             .replace(">", "&gt;")
             .replace("\"", "&quot;")

@@ -37,7 +37,7 @@ class NoteGraphRepository {
         if (!file.exists()) return false
 
         return try {
-            val raw = file.readText()
+            val raw = com.noteflowai.app.security.EncryptedFileStore.readText(file)
             val graph = gson.fromJson(raw, NoteGraph::class.java)
             if (graph != null) {
                 _graph.value = graph
@@ -58,8 +58,7 @@ class NoteGraphRepository {
     fun persistToDisk(context: Context) {
         val file = getFile(context)
         try {
-            file.parentFile?.mkdirs()
-            file.writeText(gson.toJson(_graph.value))
+            com.noteflowai.app.security.EncryptedFileStore.writeText(file, gson.toJson(_graph.value))
             Log.i(TAG, "Persisted graph: ${_graph.value.connections.size} connections")
         } catch (e: Exception) {
             Log.w(TAG, "Failed to persist graph: ${e.message}")

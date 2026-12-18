@@ -9,7 +9,11 @@ data class ImportInput(
     val url: String? = null,
     val mimeType: String? = null,
     val password: String? = null,
-    val title: String? = null
+    val title: String? = null,
+    /** Optional surrounding note/section context for context-aware visual/OCR enrichment. */
+    val surroundingContext: String? = null,
+    /** Optional VLM/LLM summarizer invoked when visual/OCR content benefits from semantic captioning. */
+    val visualCaptioner: (suspend (ocrText: String, context: String?) -> String?)? = null
 )
 
 data class ImportInspection(

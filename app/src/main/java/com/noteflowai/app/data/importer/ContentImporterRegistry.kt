@@ -2,14 +2,22 @@ package com.noteflowai.app.data.importer
 
 import android.content.Context
 import com.noteflowai.app.data.youtube.YouTubeRepository
+import java.io.File
 
 class ContentImporterRegistry(private val context: Context) {
 
-    private val pdfImporter by lazy { PdfImporter(context) }
+    private val parseCache by lazy {
+        val cacheFile = runCatching {
+            val dir = context.filesDir
+            if (dir != null && dir.path != null) File(dir, "rag_self_improve/media_parse_cache.json") else null
+        }.getOrNull()
+        MediaParseCache(storageFile = cacheFile)
+    }
+    private val pdfImporter by lazy { PdfImporter(context, parseCache) }
     private val docxImporter by lazy { DocxImporter(context) }
-    private val textImporter by lazy { TextImporter(context) }
-    private val htmlImporter by lazy { HtmlImporter(context) }
-    private val ocrImporter by lazy { ImageOcrImporter(context) }
+    private val textImporter by lazy { TextImporter() }
+    private val htmlImporter by lazy { HtmlImporter() }
+    private val ocrImporter by lazy { ImageOcrImporter(context, parseCache) }
     private val youtubeImporter by lazy { YoutubeTranscriptImporter(YouTubeRepository()) }
     private val audioImporter by lazy { AudioImporter(context) }
 

@@ -173,6 +173,87 @@ class QueryParser {
             "all dates", "all items", "all tasks", "all decisions",
             "all notes", "all steps", "complete note", "everything written"
         )
+
+        /**
+         * Natural-language intent prototypes for embedding-based fast routing fallback
+         * (adapted from all-in-rag Ch. 4 `06_embedding_based_routing.py`).
+         * Fires only when regex heuristics fall back to GENERAL_RAG, catching
+         * paraphrases and non-English queries with zero LLM calls.
+         */
+        val INTENT_PROTOTYPES: Map<QueryIntent, String> = mapOf(
+            QueryIntent.DECISION_LOOKUP to "What decision or choice was made, agreed upon, or selected and why?",
+            QueryIntent.COMMITMENT_LOOKUP to "What tasks, promises, todos, action items, or deadlines are due or overdue?",
+            QueryIntent.CONFLICT_ANALYSIS to "Are there contradictions, disagreements, or conflicting facts across notes?",
+            QueryIntent.CHANGE_ANALYSIS to "How has this evolved or changed over time along a timeline or history?",
+            QueryIntent.ENTITY_LOOKUP to "Who is this person or entity and what details do my notes say about them?",
+            QueryIntent.PROJECT_LOOKUP to "What is the current status, scope, milestone, or roadmap of this project?",
+            QueryIntent.SOURCE_SUMMARY to "Summarize or give an overview and key takeaways of this note or document."
+        )
+
+        const val DEFAULT_EMBEDDING_ROUTE_MIN_SIM = 0.62f
+    }
+
+    @Volatile
+    private var cachedPrototypeVectors: Map<QueryIntent, FloatArray>? = null
+
+    /**
+     * Pure-JVM embedding router: picks the highest-similarity intent prototype
+     * clearing [minSimilarity], or null if no prototype is confident enough.
+     */
+    fun routeIntentByEmbedding(
+        queryVector: FloatArray,
+        prototypeVectors: Map<QueryIntent, FloatArray>,
+        minSimilarity: Float = DEFAULT_EMBEDDING_ROUTE_MIN_SIM
+    ): QueryIntent? {
+        if (queryVector.isEmpty() || prototypeVectors.isEmpty()) return null
+        var bestIntent: QueryIntent? = null
+        var bestSim = minSimilarity
+        for ((intent, protoVec) in prototypeVectors) {
+            if (protoVec.isEmpty()) continue
+            val sim = cosineSimilarityVec(queryVector, protoVec)
+            if (sim >= bestSim) {
+                bestSim = sim
+                bestIntent = intent
+            }
+        }
+        return bestIntent
+    }
+
+    /**
+     * Parse [query] with regex heuristics first (<10ms), falling back to
+     * cosine-similarity intent routing via [embed] only when regex produces
+     * [QueryIntent.GENERAL_RAG].
+     */
+    suspend fun parseWithEmbeddingFallback(
+        query: String,
+        embed: suspend (String) -> FloatArray?,
+        minSimilarity: Float = DEFAULT_EMBEDDING_ROUTE_MIN_SIM
+    ): QueryPlan {
+        val basePlan = parse(query)
+        if (basePlan.intent != QueryIntent.GENERAL_RAG || query.isBlank()) {
+            return basePlan
+        }
+
+        val protos = cachedPrototypeVectors ?: run {
+            val built = mutableMapOf<QueryIntent, FloatArray>()
+            for ((intent, desc) in INTENT_PROTOTYPES) {
+                val vec = runCatching { embed(desc) }.getOrNull()
+                if (vec != null && vec.isNotEmpty()) {
+                    built[intent] = vec
+                }
+            }
+            if (built.isNotEmpty()) cachedPrototypeVectors = built
+            built
+        }
+        if (protos.isEmpty()) return basePlan
+
+        val queryVec = runCatching { embed(query) }.getOrNull() ?: return basePlan
+        val routed = routeIntentByEmbedding(queryVec, protos, minSimilarity) ?: return basePlan
+        return basePlan.copy(
+            intent = routed,
+            memoryTypes = intentToMemoryTypes(routed),
+            requiresTimeline = basePlan.requiresTimeline || routed == QueryIntent.CHANGE_ANALYSIS
+        )
     }
 
     /**

@@ -37,7 +37,8 @@ class RagQueryCache(
         val sourceIds: List<String> = emptyList(),
         val queryEmbedding: List<Float>? = null,
         val createdAtMs: Long,
-        val ttlMs: Long = DEFAULT_TTL_MS
+        val ttlMs: Long = DEFAULT_TTL_MS,
+        val attachmentSha256: String? = null
     )
 
     data class CacheHit(
@@ -77,18 +78,21 @@ class RagQueryCache(
     }
 
     /**
-     * Look up an exact or high-cosine semantic cache hit for the active corpus version.
+     * Look up an exact or high-cosine semantic cache hit for the active corpus version
+     * and optional [attachmentSha256] (multimodal media fingerprint).
      */
     fun get(
         query: String,
         modelId: String,
-        queryEmbedding: FloatArray? = null
+        queryEmbedding: FloatArray? = null,
+        attachmentSha256: String? = null
     ): CacheHit? = synchronized(lock) {
         val now = clock()
         val norm = normalizeQuery(query)
         if (norm.isEmpty()) return null
+        val normMedia = attachmentSha256?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
 
-        val key = exactKey(norm, modelId, corpusVersion)
+        val key = exactKey(norm, modelId, corpusVersion, normMedia)
         val exact = lru[key]
         if (exact != null) {
             if (isExpired(exact, now)) {
@@ -111,7 +115,10 @@ class RagQueryCache(
                 expiredKeys.add(k)
                 continue
             }
-            if (entry.modelId != modelId || entry.corpusVersion != corpusVersion) continue
+            if (entry.modelId != modelId ||
+                entry.corpusVersion != corpusVersion ||
+                entry.attachmentSha256 != normMedia
+            ) continue
             val emb = entry.queryEmbedding ?: continue
             if (emb.size != queryEmbedding.size) continue
             val sim = cosineSimilarityVec(queryEmbedding, emb.toFloatArray())
@@ -136,7 +143,8 @@ class RagQueryCache(
     }
 
     /**
-     * Store a grounded response in the cache for the current corpus version.
+     * Store a grounded response in the cache for the current corpus version
+     * and optional [attachmentSha256].
      */
     fun put(
         query: String,
@@ -144,13 +152,15 @@ class RagQueryCache(
         responseText: String,
         sourceIds: List<String> = emptyList(),
         queryEmbedding: FloatArray? = null,
-        ttlMs: Long = defaultTtlMs
+        ttlMs: Long = defaultTtlMs,
+        attachmentSha256: String? = null
     ) {
         synchronized(lock) {
             val norm = normalizeQuery(query)
             if (norm.isEmpty() || responseText.isBlank()) return
+            val normMedia = attachmentSha256?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
 
-            val key = exactKey(norm, modelId, corpusVersion)
+            val key = exactKey(norm, modelId, corpusVersion, normMedia)
             lru[key] = CacheEntry(
                 normalizedQuery = norm,
                 rawQuery = query.trim(),
@@ -160,7 +170,8 @@ class RagQueryCache(
                 sourceIds = sourceIds,
                 queryEmbedding = queryEmbedding?.toList(),
                 createdAtMs = clock(),
-                ttlMs = ttlMs
+                ttlMs = ttlMs,
+                attachmentSha256 = normMedia
             )
 
             while (lru.size > maxEntries) {
@@ -184,8 +195,12 @@ class RagQueryCache(
     private fun normalizeQuery(query: String): String =
         query.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), " ")
 
-    private fun exactKey(normalizedQuery: String, modelId: String, version: Long): String =
-        "$version|$modelId|$normalizedQuery"
+    private fun exactKey(
+        normalizedQuery: String,
+        modelId: String,
+        version: Long,
+        mediaSha256: String? = null
+    ): String = "$version|$modelId|${mediaSha256.orEmpty()}|$normalizedQuery"
 
     private fun loadFromDisk() {
         val file = storageFile ?: return
@@ -201,7 +216,7 @@ class RagQueryCache(
                 lru.clear()
                 for (entry in state.entries) {
                     if (entry.corpusVersion == corpusVersion && !isExpired(entry, now)) {
-                        lru[exactKey(entry.normalizedQuery, entry.modelId, entry.corpusVersion)] = entry
+                        lru[exactKey(entry.normalizedQuery, entry.modelId, entry.corpusVersion, entry.attachmentSha256)] = entry
                     }
                 }
             }

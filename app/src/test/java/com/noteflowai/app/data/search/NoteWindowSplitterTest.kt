@@ -89,4 +89,21 @@ class NoteWindowSplitterTest {
         assertTrue(windows[0].text.contains("Tiny line A."))
         assertTrue(windows[0].text.contains("Tiny line B."))
     }
+
+    @Test
+    fun `splitIntoSentenceSubWindows bounds slices and preserves middle facts`() {
+        val sentences = (1..12).map { i ->
+            if (i == 6) "Critical middle fact: passport renewal appointment is on 19 May 2026."
+            else "Filler sentence number $i with enough detail to exceed small budgets cleanly."
+        }
+        val parentWindow = sentences.joinToString(" ")
+        val subs = splitIntoSentenceSubWindows(parentWindow, maxSubChars = 260, maxSubWindows = 6)
+
+        assertTrue("Expected multiple sub-windows, got ${subs.size}", subs.size in 2..6)
+        subs.forEach { assertTrue("Sub-window too long: ${it.length}", it.length <= 260) }
+        assertTrue(
+            "Middle sentence must be represented in sub-windows",
+            subs.any { it.contains("19 May 2026") }
+        )
+    }
 }

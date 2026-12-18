@@ -250,4 +250,28 @@ class QueryParserTest {
         val plan5 = parser.parse("what is the weather like?")
         assertFalse(plan5.isComprehensive)
     }
+
+    @Test
+    fun `embedding fallback routes non-english or paraphrased queries when regex falls back`() = kotlinx.coroutines.runBlocking {
+        // Fake embedder maps decision concepts to [1,0], commitments to [0,1], and unrelated to [0,0]
+        val embedder: suspend (String) -> FloatArray? = { text ->
+            val lower = text.lowercase()
+            when {
+                "decision" in lower || "keputusan" in lower -> floatArrayOf(1f, 0f)
+                "deadline" in lower || "tugasan" in lower -> floatArrayOf(0f, 1f)
+                else -> floatArrayOf(0f, 0f)
+            }
+        }
+
+        val bmDecision = parser.parseWithEmbeddingFallback("apa keputusan kita minggu lepas?", embedder)
+        assertEquals(QueryIntent.DECISION_LOOKUP, bmDecision.intent)
+        assertEquals(listOf(MemoryType.DECISION), bmDecision.memoryTypes)
+
+        val bmTask = parser.parseWithEmbeddingFallback("senarai tugasan belum siap", embedder)
+        assertEquals(QueryIntent.COMMITMENT_LOOKUP, bmTask.intent)
+
+        // Low-similarity unrelated query stays GENERAL_RAG
+        val unrelated = parser.parseWithEmbeddingFallback("what is the weather like?", embedder)
+        assertEquals(QueryIntent.GENERAL_RAG, unrelated.intent)
+    }
 }

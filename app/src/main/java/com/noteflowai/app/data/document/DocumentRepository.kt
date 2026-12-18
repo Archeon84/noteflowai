@@ -154,11 +154,12 @@ class DocumentRepository(private val context: Context) {
                         }
                     }
                     document.tables?.forEach { table ->
-                        table.rows?.forEach { row ->
-                            val rowText = row.tableCells?.joinToString(" | ") { it.text.trim() }
-                            if (!rowText.isNullOrBlank()) {
-                                sb.append(rowText).append("\n")
-                            }
+                        val tableRows = table.rows?.map { row ->
+                            row.tableCells?.map { it.text.trim() }.orEmpty()
+                        }.orEmpty()
+                        val mdTable = com.noteflowai.app.data.search.TableBudgetUtils.formatMarkdownTable(tableRows)
+                        if (mdTable.isNotBlank()) {
+                            sb.append(mdTable).append("\n\n")
                         }
                     }
                     sb.toString().trim()

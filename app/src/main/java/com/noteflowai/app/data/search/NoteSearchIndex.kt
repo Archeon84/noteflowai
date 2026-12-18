@@ -40,8 +40,11 @@ class NoteSearchIndex {
         private const val BOOST_FILE_NAME = 3.0f
         private const val BOOST_TAGS = 2.5f
         private const val BOOST_CATEGORY = 2.0f
+        private const val BOOST_OUTLINE = 2.0f
         private const val BOOST_PREVIEW = 1.5f
         private const val BOOST_CONTENT = 1.0f
+
+        private val OUTLINE_HEADING_REGEX = Regex("^(#{1,6}\\s+.+|---\\s*Page\\s+\\d+\\s*---)$")
 
         // Minimum relevance score threshold
         private const val DEFAULT_MIN_SCORE = 0.05f
@@ -62,12 +65,14 @@ class NoteSearchIndex {
         val categoryTokens: List<String>,
         val previewTokens: List<String>,
         val contentTokens: List<String>,
+        val outlineTokens: List<String> = emptyList(),
         // Term frequency maps per field
         val fileNameTF: Map<String, Float>,
         val tagTF: Map<String, Float>,
         val categoryTF: Map<String, Float>,
         val previewTF: Map<String, Float>,
         val contentTF: Map<String, Float>,
+        val outlineTF: Map<String, Float> = emptyMap(),
         // Union of all field vocabularies: the search prefilter checks token
         // overlap against this set before paying for BM25 math per field.
         val allTokens: Set<String>,
@@ -121,7 +126,7 @@ class NoteSearchIndex {
             h = 31 * h + note.category.hashCode()
             h = 31 * h + note.tags.hashCode()
         }
-        return "v3_" + h.toString(16)
+        return "v4_" + h.toString(16)
     }
 
     // ── Index building ────────────────────────────────────────────────
@@ -162,6 +167,8 @@ class NoteSearchIndex {
             val tagTokens = if (note.tags.isEmpty()) emptyList() else note.tags.flatMap { tokenize(it) }
             val categoryTokens = tokenize(note.category)
             val previewTokens = tokenize(note.preview)
+            val outlineSummary = extractOutlineSummary(text)
+            val outlineTokens = tokenize(outlineSummary)
             val contentTokens = tokenize(text)
 
             // Compute TF per field
@@ -169,15 +176,17 @@ class NoteSearchIndex {
             val tagTF = computeTF(tagTokens)
             val categoryTF = computeTF(categoryTokens)
             val previewTF = computeTF(previewTokens)
+            val outlineTF = computeTF(outlineTokens)
             val contentTF = computeTF(contentTokens)
 
             val allTokens = HashSet<String>(
-                fileNameTF.size + tagTF.size + categoryTF.size + previewTF.size + contentTF.size + 4
+                fileNameTF.size + tagTF.size + categoryTF.size + previewTF.size + outlineTF.size + contentTF.size + 4
             )
             allTokens.addAll(fileNameTF.keys)
             allTokens.addAll(tagTF.keys)
             allTokens.addAll(categoryTF.keys)
             allTokens.addAll(previewTF.keys)
+            allTokens.addAll(outlineTF.keys)
             allTokens.addAll(contentTF.keys)
 
             for (term in allTokens) {
@@ -188,6 +197,7 @@ class NoteSearchIndex {
             val combinedLength = (fileNameTokens.size * BOOST_FILE_NAME +
                     tagTokens.size * BOOST_TAGS +
                     categoryTokens.size * BOOST_CATEGORY +
+                    outlineTokens.size * BOOST_OUTLINE +
                     previewTokens.size * BOOST_PREVIEW +
                     contentTokens.size * BOOST_CONTENT).toInt()
             totalCombinedLength += combinedLength
@@ -204,11 +214,13 @@ class NoteSearchIndex {
                 categoryTokens = categoryTokens,
                 previewTokens = previewTokens,
                 contentTokens = contentTokens,
+                outlineTokens = outlineTokens,
                 fileNameTF = fileNameTF,
                 tagTF = tagTF,
                 categoryTF = categoryTF,
                 previewTF = previewTF,
                 contentTF = contentTF,
+                outlineTF = outlineTF,
                 allTokens = allTokens,
                 combinedLength = combinedLength
             )
@@ -306,12 +318,14 @@ class NoteSearchIndex {
                 val fileNameScore = bm25ScoreWithAvg(token, doc.fileNameTF, idfVal, doc.fileNameTokens.size, avgDl)
                 val tagScore = bm25ScoreWithAvg(token, doc.tagTF, idfVal, doc.tagTokens.size, avgDl)
                 val categoryScore = bm25ScoreWithAvg(token, doc.categoryTF, idfVal, doc.categoryTokens.size, avgDl)
+                val outlineScore = bm25ScoreWithAvg(token, doc.outlineTF, idfVal, doc.outlineTokens.size, avgDl)
                 val previewScore = bm25ScoreWithAvg(token, doc.previewTF, idfVal, doc.previewTokens.size, avgDl)
                 val contentScore = bm25ScoreWithAvg(token, doc.contentTF, idfVal, doc.contentTokens.size, avgDl)
 
                 val boostedScore = fileNameScore * BOOST_FILE_NAME +
                         tagScore * BOOST_TAGS +
                         categoryScore * BOOST_CATEGORY +
+                        outlineScore * BOOST_OUTLINE +
                         previewScore * BOOST_PREVIEW +
                         contentScore * BOOST_CONTENT
 
@@ -322,6 +336,7 @@ class NoteSearchIndex {
                 if (categoryScore > 0) fieldMask = fieldMask or 4
                 if (previewScore > 0) fieldMask = fieldMask or 8
                 if (contentScore > 0) fieldMask = fieldMask or 16
+                if (outlineScore > 0) fieldMask = fieldMask or 32
             }
 
             if (totalScore > minScore) {
@@ -335,12 +350,13 @@ class NoteSearchIndex {
             .sortedByDescending { it.score }
             .take(maxResults)
             .map { s ->
-                val fields = ArrayList<String>(5)
+                val fields = ArrayList<String>(6)
                 if ((s.fieldMask and 1) != 0) fields.add("title")
                 if ((s.fieldMask and 2) != 0) fields.add("tags")
                 if ((s.fieldMask and 4) != 0) fields.add("category")
                 if ((s.fieldMask and 8) != 0) fields.add("preview")
                 if ((s.fieldMask and 16) != 0) fields.add("content")
+                if ((s.fieldMask and 32) != 0) fields.add("outline")
                 SearchResult(
                     fileName = s.entry.fileName,
                     title = s.entry.title,
@@ -441,38 +457,75 @@ class NoteSearchIndex {
         return tokens
     }
 
+    private fun isCjkChar(c: Char): Boolean {
+        val code = c.code
+        return (code in 0x4E00..0x9FFF) || // CJK Unified Ideographs
+            (code in 0x3400..0x4DBF) ||    // CJK Extension A
+            (code in 0x3040..0x309F) ||    // Hiragana
+            (code in 0x30A0..0x30FF) ||    // Katakana
+            (code in 0xAC00..0xD7AF)       // Hangul Syllables
+    }
+
+    /**
+     * Extract a compact parent-document structural outline (Markdown headings and
+     * PDF page headers) for summary-first BM25 routing.
+     */
+    internal fun extractOutlineSummary(text: String, maxHeadings: Int = 24): String {
+        if (text.isBlank()) return ""
+        val headings = text.lineSequence()
+            .map { it.trim() }
+            .filter { OUTLINE_HEADING_REGEX.matches(it) }
+            .map { it.replace(Regex("^#+\\s*"), "").trim() }
+            .filter { it.isNotEmpty() }
+            .take(maxHeadings)
+            .toList()
+        if (headings.isNotEmpty()) return headings.joinToString(" ")
+        return text.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(160).orEmpty()
+    }
+
+    /**
+     * Unicode-aware tokenizer supporting Latin/accented words and CJK unigrams + bigrams
+     * (all-in-rag Ch. 8 CJK BM25 parity without external dictionary overhead).
+     */
     private fun tokenizeLowercased(lowerText: String): List<String> {
         val len = lowerText.length
         val tokens = ArrayList<String>()
         val buf = CharArray(MAX_TOKEN_LEN)
         var tokLen = 0
+        var prevCjk: Char? = null
         var i = 0
+
+        fun flushWord() {
+            if (tokLen >= 2) {
+                val emittedLen = if (tokLen > MAX_TOKEN_LEN) MAX_TOKEN_LEN else tokLen
+                val tok = String(buf, 0, emittedLen)
+                if (tokLen > MAX_TOKEN_LEN || !StopWords.contains(tok)) {
+                    tokens.add(tok)
+                }
+            }
+            tokLen = 0
+        }
+
         while (i < len) {
             val c = lowerText[i]
-            if (c in 'a'..'z' || c in '0'..'9') {
+            if (isCjkChar(c)) {
+                flushWord()
+                tokens.add(c.toString())
+                prevCjk?.let { p -> tokens.add("$p$c") }
+                prevCjk = c
+            } else if (Character.isLetterOrDigit(c)) {
+                prevCjk = null
                 if (tokLen < MAX_TOKEN_LEN) {
                     buf[tokLen] = c
                 }
                 tokLen++
-            } else if (tokLen > 0) {
-                if (tokLen >= 2) {
-                    val emittedLen = if (tokLen > MAX_TOKEN_LEN) MAX_TOKEN_LEN else tokLen
-                    val tok = String(buf, 0, emittedLen)
-                    if (tokLen > MAX_TOKEN_LEN || !StopWords.contains(tok)) {
-                        tokens.add(tok)
-                    }
-                }
-                tokLen = 0
+            } else {
+                prevCjk = null
+                flushWord()
             }
             i++
         }
-        if (tokLen >= 2) {
-            val emittedLen = if (tokLen > MAX_TOKEN_LEN) MAX_TOKEN_LEN else tokLen
-            val tok = String(buf, 0, emittedLen)
-            if (tokLen > MAX_TOKEN_LEN || !StopWords.contains(tok)) {
-                tokens.add(tok)
-            }
-        }
+        flushWord()
         return tokens
     }
 
@@ -543,7 +596,7 @@ class NoteSearchIndex {
         val loadedDocs = snapshot.docs.map { s ->
             // Old cache files predate allTokens: recompute from the TF maps.
             val allTokens = s.allTokens.toSet().ifEmpty {
-                s.fileNameTF.keys + s.tagTF.keys + s.categoryTF.keys + s.previewTF.keys + s.contentTF.keys
+                s.fileNameTF.keys + s.tagTF.keys + s.categoryTF.keys + s.outlineTF.keys + s.previewTF.keys + s.contentTF.keys
             }
             DocEntry(
                 fileName = s.fileName,
@@ -557,11 +610,13 @@ class NoteSearchIndex {
                 categoryTokens = s.categoryTokens,
                 previewTokens = s.previewTokens,
                 contentTokens = s.contentTokens,
+                outlineTokens = s.outlineTokens,
                 fileNameTF = s.fileNameTF,
                 tagTF = s.tagTF,
                 categoryTF = s.categoryTF,
                 previewTF = s.previewTF,
                 contentTF = s.contentTF,
+                outlineTF = s.outlineTF,
                 allTokens = allTokens,
                 combinedLength = s.combinedLength
             )
@@ -604,11 +659,13 @@ class NoteSearchIndex {
                     categoryTokens = d.categoryTokens,
                     previewTokens = d.previewTokens,
                     contentTokens = d.contentTokens,
+                    outlineTokens = d.outlineTokens,
                     fileNameTF = d.fileNameTF,
                     tagTF = d.tagTF,
                     categoryTF = d.categoryTF,
                     previewTF = d.previewTF,
                     contentTF = d.contentTF,
+                    outlineTF = d.outlineTF,
                     allTokens = d.allTokens.toList(),
                     combinedLength = d.combinedLength
                 )
