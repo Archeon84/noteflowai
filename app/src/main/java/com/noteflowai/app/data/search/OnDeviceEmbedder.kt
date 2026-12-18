@@ -80,10 +80,15 @@ class OnDeviceEmbedder {
             // Build the SentencePiece Unigram tokenizer from tokenizer.json.
             tokenizer = SentencePieceUnigramTokenizer.fromJson(vocabFile.readText())
 
-            // Create ONNX session.
+            // Create ONNX session sized to the device RAM/CPU tier.
+            val threads = com.noteflowai.app.data.llm.LlmConfig.forContext(
+                com.noteflowai.app.data.llm.ModelId.Qwen35_08B,
+                context
+            ).embedderThreads
             env = OrtEnvironment.getEnvironment()
             val sessionOptions = OrtSession.SessionOptions().apply {
                 setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                setIntraOpNumThreads(threads)
             }
             session = env!!.createSession(modelFile.absolutePath, sessionOptions)
 

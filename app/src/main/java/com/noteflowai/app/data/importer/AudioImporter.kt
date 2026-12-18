@@ -130,24 +130,32 @@ class AudioImporter(
             } else {
                 val whisperLang = toWhisperCode(language)
                 val bridge = WhisperBridge()
-                var rawResult = bridge.transcribe(wavFile.absolutePath, whisperLang, true, "")
-                if (rawResult.startsWith("[Error: Whisper engine not initialized")) {
-                    val modelPath = resolveOfflineWhisperModelPath(settings)
-                        ?: return@withContext ImportResult.Failure(
-                            error = ImportError.ProviderUnavailable,
-                            rawMessage = "No offline Whisper model downloaded. Download a Whisper model in Settings > Voice & Speech, or enable Online Mode (Deepgram).",
-                            retryable = true
-                        )
-                    if (!bridge.initialize(modelPath, 0)) {
-                        return@withContext ImportResult.Failure(
-                            error = ImportError.ProviderUnavailable,
-                            rawMessage = "Failed to initialize offline Whisper model.",
-                            retryable = true
-                        )
+                var initializedForImport = false
+                try {
+                    var rawResult = bridge.transcribe(wavFile.absolutePath, whisperLang, true, "")
+                    if (rawResult.startsWith("[Error: Whisper engine not initialized")) {
+                        val modelPath = resolveOfflineWhisperModelPath(settings)
+                            ?: return@withContext ImportResult.Failure(
+                                error = ImportError.ProviderUnavailable,
+                                rawMessage = "No offline Whisper model downloaded. Download a Whisper model in Settings > Voice & Speech, or enable Online Mode (Deepgram).",
+                                retryable = true
+                            )
+                        if (!bridge.initialize(modelPath, 0)) {
+                            return@withContext ImportResult.Failure(
+                                error = ImportError.ProviderUnavailable,
+                                rawMessage = "Failed to initialize offline Whisper model.",
+                                retryable = true
+                            )
+                        }
+                        initializedForImport = true
+                        rawResult = bridge.transcribe(wavFile.absolutePath, whisperLang, true, "")
                     }
-                    rawResult = bridge.transcribe(wavFile.absolutePath, whisperLang, true, "")
+                    rawResult to "whisper"
+                } finally {
+                    if (initializedForImport) {
+                        bridge.release()
+                    }
                 }
-                rawResult to "whisper"
             }
 
             val cleanTranscript = transcript.trim()

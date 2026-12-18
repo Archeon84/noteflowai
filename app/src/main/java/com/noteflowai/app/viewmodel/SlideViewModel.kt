@@ -107,10 +107,10 @@ class SlideViewModel(application: Application) : AndroidViewModel(application) {
                     _processingStep.value = "Processing with offline AI..."
                     try {
                         val llamaContent = if (content.length > 4000) content.take(4000) + "\n\n[Truncated]" else content
-                        val prompt = "<start_of_turn>user\n$customPrompt\n\n$llamaContent<end_of_turn>\n<start_of_turn>model\n"
                         slideOutline = withTimeoutOrNull(150_000L) {
                             liteRtInferenceManager.generate(
-                                prompt,
+                                prompt = llamaContent,
+                                systemInstruction = customPrompt.takeIf { it.isNotBlank() },
                                 maxTokens = 2048,
                                 temperature = settingsManager.aiTemperature.first(),
                                 topP = settingsManager.aiTopP.first(),

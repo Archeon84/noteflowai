@@ -45,10 +45,7 @@ class NoteSearchIndex {
 
         // Minimum relevance score threshold
         private const val DEFAULT_MIN_SCORE = 0.05f
-
-        // Tokenizer regexes hoisted so they are compiled once, not per call.
-        private val NON_ALNUM = Regex("[^a-z0-9\\s]")
-        private val WHITESPACE = Regex("\\s+")
+        private const val MAX_TOKEN_LEN = 30
     }
 
     /** A single indexed document with field-specific token lists. */
@@ -95,6 +92,9 @@ class NoteSearchIndex {
 
     @Volatile
     private var idf: Map<String, Float> = emptyMap()
+
+    @Volatile
+    private var postingList: Map<String, IntArray> = emptyMap()
 
     @Volatile
     private var totalDocs: Int = 0
@@ -152,12 +152,14 @@ class NoteSearchIndex {
         val start = System.currentTimeMillis()
         totalDocs = notes.size
 
-        docs = notes.map { note ->
+        val docCountPerTerm = HashMap<String, Int>()
+        var totalCombinedLength = 0L
+
+        val builtDocs = notes.map { note ->
             val text = note.content.take(MAX_DOC_LENGTH)
-            val combined = "${note.fileName} ${note.preview} ${note.tags.joinToString(" ")} ${note.category} $text"
 
             val fileNameTokens = tokenize(note.fileName)
-            val tagTokens = note.tags.flatMap { tokenize(it) }
+            val tagTokens = if (note.tags.isEmpty()) emptyList() else note.tags.flatMap { tokenize(it) }
             val categoryTokens = tokenize(note.category)
             val previewTokens = tokenize(note.preview)
             val contentTokens = tokenize(text)
@@ -169,12 +171,26 @@ class NoteSearchIndex {
             val previewTF = computeTF(previewTokens)
             val contentTF = computeTF(contentTokens)
 
+            val allTokens = HashSet<String>(
+                fileNameTF.size + tagTF.size + categoryTF.size + previewTF.size + contentTF.size + 4
+            )
+            allTokens.addAll(fileNameTF.keys)
+            allTokens.addAll(tagTF.keys)
+            allTokens.addAll(categoryTF.keys)
+            allTokens.addAll(previewTF.keys)
+            allTokens.addAll(contentTF.keys)
+
+            for (term in allTokens) {
+                docCountPerTerm[term] = (docCountPerTerm[term] ?: 0) + 1
+            }
+
             // Combined length weighted by field importance
             val combinedLength = (fileNameTokens.size * BOOST_FILE_NAME +
                     tagTokens.size * BOOST_TAGS +
                     categoryTokens.size * BOOST_CATEGORY +
                     previewTokens.size * BOOST_PREVIEW +
                     contentTokens.size * BOOST_CONTENT).toInt()
+            totalCombinedLength += combinedLength
 
             DocEntry(
                 fileName = note.fileName,
@@ -193,33 +209,21 @@ class NoteSearchIndex {
                 categoryTF = categoryTF,
                 previewTF = previewTF,
                 contentTF = contentTF,
-                allTokens = fileNameTF.keys + tagTF.keys + categoryTF.keys + previewTF.keys + contentTF.keys,
+                allTokens = allTokens,
                 combinedLength = combinedLength
             )
         }
+        docs = builtDocs
 
         // Compute average document length (weighted)
-        avgDocLength = if (docs.isNotEmpty()) {
-            docs.map { it.combinedLength }.average().toFloat()
+        avgDocLength = if (builtDocs.isNotEmpty()) {
+            (totalCombinedLength.toDouble() / builtDocs.size).toFloat()
         } else 0f
-
-        // Compute IDF across corpus using all token sets
-        val docCountPerTerm = mutableMapOf<String, Int>()
-        for (doc in docs) {
-            val allTerms = mutableSetOf<String>()
-            allTerms.addAll(doc.fileNameTF.keys)
-            allTerms.addAll(doc.tagTF.keys)
-            allTerms.addAll(doc.categoryTF.keys)
-            allTerms.addAll(doc.previewTF.keys)
-            allTerms.addAll(doc.contentTF.keys)
-            for (term in allTerms) {
-                docCountPerTerm[term] = (docCountPerTerm[term] ?: 0) + 1
-            }
-        }
 
         idf = docCountPerTerm.mapValues { (_, count) ->
             ln((totalDocs.toDouble() - count + 0.5) / (count + 0.5) + 1.0).toFloat()
         }
+        postingList = buildPostingList(builtDocs, docCountPerTerm)
 
         val elapsed = System.currentTimeMillis() - start
         Log.i(TAG, "Index rebuilt: $totalDocs docs, ${idf.size} unique terms, ${elapsed}ms")
@@ -236,36 +240,75 @@ class NoteSearchIndex {
      * @param minScore Minimum relevance score threshold (default 0.05)
      */
     fun search(query: String, maxResults: Int = 3, minScore: Float = DEFAULT_MIN_SCORE): List<SearchResult> {
-        if (docs.isEmpty() || query.isBlank()) return emptyList()
+        val currentDocs = docs
+        if (currentDocs.isEmpty() || query.isBlank()) return emptyList()
 
         val queryTokens = tokenize(query)
         if (queryTokens.isEmpty()) return emptyList()
 
-        // Score each document using BM25 with field boosting
-        data class ScoredDoc(val entry: DocEntry, val score: Float, val matchedFields: MutableSet<String>)
+        val currentIdf = idf
+        val currentPostings = postingList
 
-        // Prefilter: a doc can only score when it shares a corpus-known token
-        // with the query. Cheap set overlap replaces 5 field-BM25 evaluations
-        // per token on every non-matching doc.
-        val liveTokens = queryTokens.filter { it in idf }.toSet()
+        // Collect valid query tokens + pre-fetched IDF values (preserving duplicates for exact scoring).
+        val validTokens = ArrayList<String>(queryTokens.size)
+        val validIdfs = FloatArray(queryTokens.size)
+        val liveTokens = LinkedHashSet<String>(queryTokens.size)
+        var validCount = 0
+        for (token in queryTokens) {
+            val idfVal = currentIdf[token] ?: continue
+            validTokens.add(token)
+            validIdfs[validCount++] = idfVal
+            liveTokens.add(token)
+        }
         if (liveTokens.isEmpty()) return emptyList()
-        val candidates = docs.filter { doc -> doc.allTokens.any { it in liveTokens } }
 
-        val scored = candidates.map { doc ->
+        // Gather candidate doc indices from the inverted index in ascending doc order.
+        val candidateIndices: IntArray
+        val candidateCount: Int
+        if (liveTokens.size == 1) {
+            val list = currentPostings[liveTokens.first()] ?: return emptyList()
+            candidateIndices = list
+            candidateCount = list.size
+        } else {
+            val docCount = currentDocs.size
+            val seen = BooleanArray(docCount)
+            val collected = IntArray(docCount)
+            var count = 0
+            for (tok in liveTokens) {
+                val list = currentPostings[tok] ?: continue
+                for (docIdx in list) {
+                    if (!seen[docIdx]) {
+                        seen[docIdx] = true
+                        collected[count++] = docIdx
+                    }
+                }
+            }
+            if (count == 0) return emptyList()
+            java.util.Arrays.sort(collected, 0, count)
+            candidateIndices = collected
+            candidateCount = count
+        }
+
+        data class ScoredDoc(val entry: DocEntry, val score: Float, val fieldMask: Int)
+
+        val scored = ArrayList<ScoredDoc>(candidateCount.coerceAtMost(32))
+        val avgDl = max(avgDocLength, 1f)
+
+        for (cIdx in 0 until candidateCount) {
+            val doc = currentDocs[candidateIndices[cIdx]]
             var totalScore = 0f
-            val matchedFields = mutableSetOf<String>()
+            var fieldMask = 0
 
-            for (token in queryTokens) {
-                val idfVal = idf[token] ?: continue
+            for (tIdx in 0 until validCount) {
+                val token = validTokens[tIdx]
+                val idfVal = validIdfs[tIdx]
 
-                // BM25 score for each field
-                val fileNameScore = bm25Score(token, doc.fileNameTF, idfVal, doc.fileNameTokens.size)
-                val tagScore = bm25Score(token, doc.tagTF, idfVal, doc.tagTokens.size)
-                val categoryScore = bm25Score(token, doc.categoryTF, idfVal, doc.categoryTokens.size)
-                val previewScore = bm25Score(token, doc.previewTF, idfVal, doc.previewTokens.size)
-                val contentScore = bm25Score(token, doc.contentTF, idfVal, doc.contentTokens.size)
+                val fileNameScore = bm25ScoreWithAvg(token, doc.fileNameTF, idfVal, doc.fileNameTokens.size, avgDl)
+                val tagScore = bm25ScoreWithAvg(token, doc.tagTF, idfVal, doc.tagTokens.size, avgDl)
+                val categoryScore = bm25ScoreWithAvg(token, doc.categoryTF, idfVal, doc.categoryTokens.size, avgDl)
+                val previewScore = bm25ScoreWithAvg(token, doc.previewTF, idfVal, doc.previewTokens.size, avgDl)
+                val contentScore = bm25ScoreWithAvg(token, doc.contentTF, idfVal, doc.contentTokens.size, avgDl)
 
-                // Apply field boosts and accumulate
                 val boostedScore = fileNameScore * BOOST_FILE_NAME +
                         tagScore * BOOST_TAGS +
                         categoryScore * BOOST_CATEGORY +
@@ -274,50 +317,77 @@ class NoteSearchIndex {
 
                 totalScore += boostedScore
 
-                // Track which fields matched (for attribution)
-                if (fileNameScore > 0) matchedFields.add("title")
-                if (tagScore > 0) matchedFields.add("tags")
-                if (categoryScore > 0) matchedFields.add("category")
-                if (previewScore > 0) matchedFields.add("preview")
-                if (contentScore > 0) matchedFields.add("content")
+                if (fileNameScore > 0) fieldMask = fieldMask or 1
+                if (tagScore > 0) fieldMask = fieldMask or 2
+                if (categoryScore > 0) fieldMask = fieldMask or 4
+                if (previewScore > 0) fieldMask = fieldMask or 8
+                if (contentScore > 0) fieldMask = fieldMask or 16
             }
 
-            ScoredDoc(doc, totalScore, matchedFields)
+            if (totalScore > minScore) {
+                scored.add(ScoredDoc(doc, totalScore, fieldMask))
+            }
         }
 
+        if (scored.isEmpty()) return emptyList()
+
         return scored
-            .filter { it.score > minScore }
             .sortedByDescending { it.score }
             .take(maxResults)
-            .map { scored ->
+            .map { s ->
+                val fields = ArrayList<String>(5)
+                if ((s.fieldMask and 1) != 0) fields.add("title")
+                if ((s.fieldMask and 2) != 0) fields.add("tags")
+                if ((s.fieldMask and 4) != 0) fields.add("category")
+                if ((s.fieldMask and 8) != 0) fields.add("preview")
+                if ((s.fieldMask and 16) != 0) fields.add("content")
                 SearchResult(
-                    fileName = scored.entry.fileName,
-                    title = scored.entry.title,
-                    score = scored.score,
-                    excerpt = extractExcerpt(scored.entry.fullText, queryTokens),
-                    matchedFields = scored.matchedFields.toList()
+                    fileName = s.entry.fileName,
+                    title = s.entry.title,
+                    score = s.score,
+                    excerpt = extractExcerpt(s.entry.fullText, queryTokens),
+                    matchedFields = fields
                 )
             }
     }
 
     // ── BM25 scoring ─────────────────────────────────────────────────
 
-    /**
-     * Compute BM25 score for a single query term against a document's term frequency map.
-     *
-     * BM25 formula: IDF(q) * (f(q,d) * (k1 + 1)) / (f(q,d) + k1 * (1 - b + b * dl / avgdl))
-     */
-    private fun bm25Score(
+    private fun bm25ScoreWithAvg(
         term: String,
         termFrequency: Map<String, Float>,
         idfVal: Float,
-        fieldLength: Int
+        fieldLength: Int,
+        avgDl: Float
     ): Float {
         val rawTf = termFrequency[term] ?: return 0f
         val docLength = fieldLength.toFloat()
         val numerator = rawTf * (BM25_K1 + 1)
-        val denominator = rawTf + BM25_K1 * (1 - BM25_B + BM25_B * docLength / max(avgDocLength, 1f))
+        val denominator = rawTf + BM25_K1 * (1 - BM25_B + BM25_B * docLength / avgDl)
         return idfVal * numerator / denominator
+    }
+
+    private fun buildPostingList(
+        builtDocs: List<DocEntry>,
+        docCountPerTerm: Map<String, Int>
+    ): Map<String, IntArray> {
+        val map = HashMap<String, IntArray>(docCountPerTerm.size * 4 / 3 + 1)
+        val offsets = HashMap<String, Int>(docCountPerTerm.size * 4 / 3 + 1)
+        for ((term, count) in docCountPerTerm) {
+            map[term] = IntArray(count)
+            offsets[term] = 0
+        }
+        for (docIdx in builtDocs.indices) {
+            for (term in builtDocs[docIdx].allTokens) {
+                val arr = map[term] ?: continue
+                val pos = offsets[term] ?: 0
+                if (pos < arr.size) {
+                    arr[pos] = docIdx
+                    offsets[term] = pos + 1
+                }
+            }
+        }
+        return map
     }
 
     // ── Tokenization ──────────────────────────────────────────────────
@@ -326,23 +396,95 @@ class NoteSearchIndex {
      * Tokenize text into lowercase terms, removing stop words and short tokens.
      */
     fun tokenize(text: String): List<String> {
-        return text.lowercase(java.util.Locale.ROOT)
-            .replace(NON_ALNUM, " ")   // strip punctuation
-            .split(WHITESPACE)          // split on whitespace
-            .filter { it.length >= 2 }  // remove single chars
-            .filter { !StopWords.contains(it) }  // remove stop words
-            .map { it.take(30) }        // cap token length
+        val len = text.length
+        if (len == 0) return emptyList()
+
+        val tokens = ArrayList<String>()
+        val buf = CharArray(MAX_TOKEN_LEN)
+        var tokLen = 0
+        var i = 0
+
+        while (i < len) {
+            val c = text[i]
+            if (c.code >= 128) {
+                return tokenizeLowercased(text.lowercase(java.util.Locale.ROOT))
+            }
+            val lower = when {
+                c in 'a'..'z' || c in '0'..'9' -> c
+                c in 'A'..'Z' -> (c.code + 32).toChar()
+                else -> '\u0000'
+            }
+            if (lower != '\u0000') {
+                if (tokLen < MAX_TOKEN_LEN) {
+                    buf[tokLen] = lower
+                }
+                tokLen++
+            } else if (tokLen > 0) {
+                if (tokLen >= 2) {
+                    val emittedLen = if (tokLen > MAX_TOKEN_LEN) MAX_TOKEN_LEN else tokLen
+                    val tok = String(buf, 0, emittedLen)
+                    if (tokLen > MAX_TOKEN_LEN || !StopWords.contains(tok)) {
+                        tokens.add(tok)
+                    }
+                }
+                tokLen = 0
+            }
+            i++
+        }
+        if (tokLen >= 2) {
+            val emittedLen = if (tokLen > MAX_TOKEN_LEN) MAX_TOKEN_LEN else tokLen
+            val tok = String(buf, 0, emittedLen)
+            if (tokLen > MAX_TOKEN_LEN || !StopWords.contains(tok)) {
+                tokens.add(tok)
+            }
+        }
+        return tokens
+    }
+
+    private fun tokenizeLowercased(lowerText: String): List<String> {
+        val len = lowerText.length
+        val tokens = ArrayList<String>()
+        val buf = CharArray(MAX_TOKEN_LEN)
+        var tokLen = 0
+        var i = 0
+        while (i < len) {
+            val c = lowerText[i]
+            if (c in 'a'..'z' || c in '0'..'9') {
+                if (tokLen < MAX_TOKEN_LEN) {
+                    buf[tokLen] = c
+                }
+                tokLen++
+            } else if (tokLen > 0) {
+                if (tokLen >= 2) {
+                    val emittedLen = if (tokLen > MAX_TOKEN_LEN) MAX_TOKEN_LEN else tokLen
+                    val tok = String(buf, 0, emittedLen)
+                    if (tokLen > MAX_TOKEN_LEN || !StopWords.contains(tok)) {
+                        tokens.add(tok)
+                    }
+                }
+                tokLen = 0
+            }
+            i++
+        }
+        if (tokLen >= 2) {
+            val emittedLen = if (tokLen > MAX_TOKEN_LEN) MAX_TOKEN_LEN else tokLen
+            val tok = String(buf, 0, emittedLen)
+            if (tokLen > MAX_TOKEN_LEN || !StopWords.contains(tok)) {
+                tokens.add(tok)
+            }
+        }
+        return tokens
     }
 
     // ── TF computation ────────────────────────────────────────────────
 
     private fun computeTF(tokens: List<String>): Map<String, Float> {
         if (tokens.isEmpty()) return emptyMap()
-        val counts = mutableMapOf<String, Int>()
+        val counts = HashMap<String, Float>(tokens.size * 4 / 3 + 1)
         for (t in tokens) {
-            counts[t] = (counts[t] ?: 0) + 1
+            counts[t] = (counts[t] ?: 0f) + 1f
         }
-        return counts.mapValues { (_, count) -> count.toFloat() }
+        return counts
     }
 
     // ── Excerpt extraction ────────────────────────────────────────────
@@ -351,12 +493,11 @@ class NoteSearchIndex {
      * Extract a text excerpt around the first occurrence of query terms in [fullText].
      */
     private fun extractExcerpt(fullText: String, queryTokens: List<String>): String {
-        val lowerText = fullText.lowercase(java.util.Locale.ROOT)
         var bestIndex = -1
 
-        // Find the earliest match of any query token
+        // Find the earliest match of any query token without allocating a full-text lowercase copy
         for (token in queryTokens) {
-            val idx = lowerText.indexOf(token)
+            val idx = fullText.indexOf(token, ignoreCase = true)
             if (idx >= 0 && (bestIndex < 0 || idx < bestIndex)) {
                 bestIndex = idx
             }
@@ -399,7 +540,7 @@ class NoteSearchIndex {
         idf = snapshot.idf
         lastFingerprint = snapshot.fingerprint
 
-        docs = snapshot.docs.map { s ->
+        val loadedDocs = snapshot.docs.map { s ->
             // Old cache files predate allTokens: recompute from the TF maps.
             val allTokens = s.allTokens.toSet().ifEmpty {
                 s.fileNameTF.keys + s.tagTF.keys + s.categoryTF.keys + s.previewTF.keys + s.contentTF.keys
@@ -425,6 +566,14 @@ class NoteSearchIndex {
                 combinedLength = s.combinedLength
             )
         }
+        docs = loadedDocs
+        val docCountPerTerm = HashMap<String, Int>(idf.size * 4 / 3 + 1)
+        for (doc in loadedDocs) {
+            for (term in doc.allTokens) {
+                docCountPerTerm[term] = (docCountPerTerm[term] ?: 0) + 1
+            }
+        }
+        postingList = buildPostingList(loadedDocs, docCountPerTerm)
 
         Log.i(TAG, "Loaded index from disk: $totalDocs docs, ${idf.size} terms")
         return true

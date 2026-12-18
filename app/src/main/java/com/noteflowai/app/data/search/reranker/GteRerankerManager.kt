@@ -7,6 +7,9 @@ import android.content.Context
 import android.util.Log
 import com.noteflowai.app.data.ModelDownloader
 import com.noteflowai.app.data.NetworkModule
+import com.noteflowai.app.data.llm.DeviceRamTier
+import com.noteflowai.app.data.llm.LlmConfig
+import com.noteflowai.app.data.llm.ModelId
 import com.noteflowai.app.data.search.RetrievalResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -63,6 +66,36 @@ class GteRerankerManager(private val context: Context) {
     private var ortEnv: OrtEnvironment? = null
     private var ortSession: OrtSession? = null
     private var tokenizer: GteTokenizer? = null
+
+    @Volatile
+    private var configuredThreads: Int = 2
+
+    @Volatile
+    private var configuredMaxCandidates: Int = MAX_CANDIDATES_TO_RERANK
+
+    @Volatile
+    private var unloadAfterUse: Boolean = false
+
+    fun configureForTier(tier: DeviceRamTier) {
+        val cfg = LlmConfig.forDevice(ModelId.Gemma4_E2B, tier)
+        configuredThreads = cfg.rerankerThreads
+        configuredMaxCandidates = cfg.rerankerMaxCandidates
+        unloadAfterUse = cfg.unloadRerankerAfterUse
+        Log.i(
+            TAG,
+            "Configured GTE Reranker for ${tier.label}: threads=$configuredThreads, " +
+                "maxCandidates=$configuredMaxCandidates, unloadAfterUse=$unloadAfterUse"
+        )
+    }
+
+    suspend fun releaseSession() = withContext(Dispatchers.Default) {
+        mutex.withLock {
+            if (ortSession != null || tokenizer != null) {
+                closeInternal()
+                Log.i(TAG, "Released GTE Reranker ONNX session to free memory")
+            }
+        }
+    }
 
     fun checkModelFilesExist(): Boolean {
         val modelOk = modelFile.exists() && (modelFile.length() == EXPECTED_MODEL_SIZE || modelFile.length() > 300_000_000L)
@@ -164,7 +197,7 @@ class GteRerankerManager(private val context: Context) {
             val env = OrtEnvironment.getEnvironment()
             ortEnv = env
             val sessionOpts = OrtSession.SessionOptions().apply {
-                setIntraOpNumThreads(2)
+                setIntraOpNumThreads(configuredThreads)
                 setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
             }
             ortSession = env.createSession(modelFile.absolutePath, sessionOpts)
@@ -188,7 +221,8 @@ class GteRerankerManager(private val context: Context) {
     suspend fun rerank(
         query: String,
         candidates: List<RetrievalResult>,
-        topK: Int = 5
+        topK: Int = 5,
+        maxCandidatesOverride: Int? = null
     ): List<RetrievalResult> = withContext(Dispatchers.Default) {
         if (candidates.isEmpty() || query.isBlank()) return@withContext candidates
 
@@ -199,7 +233,8 @@ class GteRerankerManager(private val context: Context) {
                 val env = ortEnv ?: return@withContext candidates
                 val tok = tokenizer ?: return@withContext candidates
 
-                val itemsToScore = candidates.take(MAX_CANDIDATES_TO_RERANK)
+                val cap = (maxCandidatesOverride ?: configuredMaxCandidates).coerceAtLeast(topK)
+                val itemsToScore = candidates.take(cap)
                 val batchSize = itemsToScore.size
                 val encodedPairs = itemsToScore.map { candidate ->
                     tok.encodePair(query, candidate.text, MAX_SEQUENCE_LENGTH)
@@ -221,38 +256,49 @@ class GteRerankerManager(private val context: Context) {
 
                 val inputTensor = OnnxTensor.createTensor(env, batchInputIds)
                 val maskTensor = OnnxTensor.createTensor(env, batchAttentionMask)
+                val tokenTypeTensor = if (session.inputNames.contains("token_type_ids")) {
+                    OnnxTensor.createTensor(env, Array(batchSize) { LongArray(maxBatchLen) { 0L } })
+                } else {
+                    null
+                }
 
-                val inputMap = mapOf(
-                    "input_ids" to inputTensor,
-                    "attention_mask" to maskTensor
-                )
+                val inputMap = buildMap<String, OnnxTensor> {
+                    put("input_ids", inputTensor)
+                    put("attention_mask", maskTensor)
+                    if (tokenTypeTensor != null) {
+                        put("token_type_ids", tokenTypeTensor)
+                    }
+                }
 
                 val startTime = System.currentTimeMillis()
                 val scores = mutableListOf<Float>()
 
-                session.run(inputMap).use { result ->
-                    val rawOutput = result.get(0).value
-                    for (i in 0 until batchSize) {
-                        val logit = when (rawOutput) {
-                            is Array<*> -> {
-                                val row = rawOutput[i]
-                                when (row) {
-                                    is FloatArray -> row[0]
-                                    is Array<*> -> (row[0] as? Number)?.toFloat() ?: 0f
-                                    else -> 0f
+                try {
+                    session.run(inputMap).use { result ->
+                        val rawOutput = result.get(0).value
+                        for (i in 0 until batchSize) {
+                            val logit = when (rawOutput) {
+                                is Array<*> -> {
+                                    val row = rawOutput[i]
+                                    when (row) {
+                                        is FloatArray -> row[0]
+                                        is Array<*> -> (row[0] as? Number)?.toFloat() ?: 0f
+                                        else -> 0f
+                                    }
                                 }
+                                is FloatArray -> rawOutput[i]
+                                else -> 0f
                             }
-                            is FloatArray -> rawOutput[i]
-                            else -> 0f
+                            // Sigmoid
+                            val score = 1.0f / (1.0f + exp(-logit.toDouble()).toFloat())
+                            scores.add(score)
                         }
-                        // Sigmoid
-                        val score = 1.0f / (1.0f + exp(-logit.toDouble()).toFloat())
-                        scores.add(score)
                     }
+                } finally {
+                    inputTensor.close()
+                    maskTensor.close()
+                    tokenTypeTensor?.close()
                 }
-
-                inputTensor.close()
-                maskTensor.close()
 
                 val elapsed = System.currentTimeMillis() - startTime
                 Log.d(TAG, "Reranked $batchSize candidates in ${elapsed}ms")
@@ -278,6 +324,11 @@ class GteRerankerManager(private val context: Context) {
             } catch (e: Exception) {
                 Log.w(TAG, "Reranker inference failed (${e.message}). Falling back to original ranking.", e)
                 candidates.take(topK)
+            } finally {
+                if (unloadAfterUse) {
+                    closeInternal()
+                    Log.d(TAG, "Unloaded GTE Reranker session after rerank on low/mid-RAM tier")
+                }
             }
         }
     }

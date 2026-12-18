@@ -141,7 +141,11 @@ object NetworkModule {
                 if (location.isNullOrBlank()) {
                     throw java.io.IOException("HTTP $code redirect missing Location header")
                 }
-                currentUrl = java.net.URL(parsed, location).toString()
+                val nextUrl = java.net.URL(parsed, location)
+                if (scheme == "https" && nextUrl.protocol.equals("http", ignoreCase = true)) {
+                    throw java.io.IOException("Refusing HTTPS-to-HTTP downgrade redirect to ${nextUrl.host}")
+                }
+                currentUrl = nextUrl.toString()
                 continue
             }
             return conn

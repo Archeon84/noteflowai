@@ -1,0 +1,34 @@
+{"id": "num_01", "response": "## Birthdays\n\n- **Muhammad Hamizan Hakimi**: 3 May 2008 [1]\n- **Muhammad Hazmi Hakimi**: 24 Julai 2013 [1]", "latency_ms": 4979.0, "backend": "CPU"}
+{"id": "num_02", "response": "## Muhammad Hamza Hakimi\n\n- **IC Number**: 180308-08-0483 [1]\n- **Birthday**: 8 March 2018 [1]", "latency_ms": 4970.8, "backend": "CPU"}
+{"id": "num_03", "response": "## Clinic Contact\n\n- **Dr. Aina Rahman**: 03-8890-4412 [1]", "latency_ms": 3742.1, "backend": "CPU"}
+{"id": "num_04", "response": "## Invoice Details\n\n- **Invoice ID**: INV-2026-00491 [1]\n- **Total Payable**: RM 1,485.50 [1]", "latency_ms": 4565.4, "backend": "CPU"}
+{"id": "num_05", "response": "## Router PIN\n\n- **PIN**: 00481920 [1]", "latency_ms": 3168.6, "backend": "CPU"}
+{"id": "cite_01", "response": "## NoteFlow v2.4\n\n- **Kickoff**: Friday morning [1]\n- **Staffing**: 3 Android engineers and 1 ML engineer [2]", "latency_ms": 4176.9, "backend": "CPU"}
+{"id": "cite_02", "response": "## Penang Trip\n\n- **Hotel**: Eastern & Oriental Hotel [1]\n- **Flight**: MH1142 (Departure: 20 December 2026) [2]\n- **Pack**: Rain jacket and Type-C power bank [3]", "latency_ms": 5590.1, "backend": "CPU"}
+{"id": "cite_03", "response": "## Insurance Renewal\n\n- **Motor Takaful Policy**: 30 September 2027 [1]", "latency_ms": 3551.1, "backend": "CPU"}
+{"id": "cite_04", "response": "## App Configuration\n\n- **Local Database Encryption**: SQLCipher AES-256 [1]\n- **Reranker**: Alibaba GTE INT8 ONNX cross-encoder (runs on top 10 candidates) [2]", "latency_ms": 4948.1, "backend": "CPU"}
+{"id": "refuse_01", "response": "Based on your notes, I don't have information about Alice Tan's passport expiry date.", "latency_ms": 3096.1, "backend": "CPU"}
+{"id": "refuse_02", "response": "Based on your notes, I don't have information about the Wi-Fi password at the Langkawi resort.", "latency_ms": 2447.1, "backend": "CPU"}
+{"id": "refuse_03", "response": "Based on your notes, I don't have information about your daily calorie target.", "latency_ms": 2953.6, "backend": "CPU"}
+{"id": "refuse_04", "response": "## ThinkPad\n\n- **Price**: RM 7,899 (purchased at Low Yat Plaza) [1]\n- **Missing Detail**: Based on your notes, there is no mention of the ThinkPad's serial number.", "latency_ms": 5030.9, "backend": "CPU"}
+{"id": "refuse_05", "response": "Based on your notes, I don't have information about espresso grind size setting.", "latency_ms": 2939.9, "backend": "CPU"}
+{"id": "temp_01", "response": "## Current Update\n\n- **Current Value**: 18 December 2026 (updated in your 2026-12-05 note) [2]\n- **Previous Value**: Superseded 10 December 2026 from 2026-11-01 [1]", "latency_ms": 6404.8, "backend": "CPU"}
+{"id": "temp_02", "response": "## Schedule\n\n- **Due Date**: Your 6 December 2026 note states \"tomorrow\", which resolves to 7 December 2026 (today) before 5:00 PM [1]", "latency_ms": 4797.6, "backend": "CPU"}
+{"id": "temp_03", "response": "## Passport Dates\n\n- **Issued**: 14 August 2022 [1]\n- **Expires**: 14 August 2027 [1]", "latency_ms": 4262.9, "backend": "CPU"}
+{"id": "temp_04", "response": "## Current Update\n\n- **Current Value**: Level 7, Desk 29 (updated in your 2026-09-22 note) [1]\n- **Previous Value**: Superseded Level 4, Desk 12 from 2026-03-10 [1]", "latency_ms": 6176.1, "backend": "CPU"}
+{"id": "mode_01", "response": "## TCP vs UDP\n\n- **TCP**: Reliable, connection-oriented protocol.\n- **UDP**: Asynchronous, connectionless protocol.", "latency_ms": 2671.3, "backend": "CPU"}
+{"id": "mode_02", "response": "## Japan\n\n- **Capital**: Tokyo", "latency_ms": 1524.8, "backend": "CPU"}
+{"id": "mode_03", "response": "## Android 15\n\n- Private Space keeps sensitive apps behind an extra authentication layer [1].", "latency_ms": 3227.4, "backend": "CPU"}
+{"id": "mode_04", "response": "## SQLite FTS5\n\n- FTS5 handles full-text search functionality to database applications [1].", "latency_ms": 2352.5, "backend": "CPU"}
+{"id": "proto_01", "response": "CREATE_NOTE\nTITLE: Grocery List\nCATEGORY: Personal\nCONTENT: eggs, oats, and almond milk.", "latency_ms": 2423.6, "backend": "CPU"}
+{"id": "proto_02", "response": "CREATE_NOTE\nTITLE: Q1 OKRs\nCATEGORY: Work Note\nCONTENT: Ship offline 1B RAG model and hit 95% eval pass rate.", "latency_ms": 3183.9, "backend": "CPU"}
+{"id": "proto_03", "response": "## Book Notes\n\n- **Atomic Habits**: recommends making good habits obvious, attractive, easy, and satisfying [1].", "latency_ms": 2678.3, "backend": "CPU"}
+{"id": "proto_04", "response": "SLIDE 1: NoteFlow AI Overview\n- Runs 100% offline on Android.\n- Uses SQLCipher AES-256 for persistent storage.\n\nSLIDE 2: Advanced Features & Inference\n- FTS5 plus Granite embeddings for search and retrieval.\n- GTE reranker handles 2-stage RAG.\n- LiteRT-LM processes on-device inference.", "latency_ms": 6012.8, "backend": "CPU"}
+{"id": "proto_05", "response": "## Receipt Details\n\n- **Total Bill**: RM 73.50\n- **Clinic**: KLINIK MEDIVIRON SHAH ALAM", "latency_ms": 3951.1, "backend": "CPU"}
+{"id": "bi_01", "response": "## Hari Sukan Sekolah\n\n- **Tarikh**: 19 Ogos 2026 [1]\n- **Jam Mula**: 8:00 pagi [1]", "latency_ms": 4411.3, "backend": "CPU"}
+{"id": "bi_02", "response": "## Maklumat Sewa (Bangi)\n\n- **Monthly Rent**: RM 1,650 [1]\n- **Maybank Account Number**: 162106554321 [1]", "latency_ms": 4943.6, "backend": "CPU"}
+{"id": "filter_01", "response": "## Wife and Sons' Birthdays\n\n- **Nadia Farhana (Wife)**: 22 April 1986 [1]\n- **Harith Zulkifli (First Son)**: 11 January 2010 [1]\n- **Amirul Hakim (Second Son)**: 5 Jun 2015 [1]", "latency_ms": 9000.3, "backend": "CPU"}
+{"id": "filter_02", "response": "## Daughters' Birthdays\n\n- **Maisarah Liyana (First Daughter)**: 19 Ogos 2012 [1]\n- **Balqis Hanim (Second Daughter)**: 27 Disember 2019 [1]", "latency_ms": 6547.5, "backend": "CPU"}
+{"id": "filter_03", "response": "## Tarikh Lahir Isteri dan Anak Lelaki\n\n- **Rosnah Latif (Isteri)**: 17 Mei 1989 [1]\n- **Danial Arif (Anak Lelaki Pertama)**: 21 Oktober 2014 [1]", "latency_ms": 6671.7, "backend": "CPU"}
+{"id": "filter_04", "response": "## Unpaid Invoices\n\n- **INV-9012 (DataMesh)**: RM 1,150.00 [1]\n- **INV-9014 (PixelForge)**: RM 890.00 [1]", "latency_ms": 6060.9, "backend": "CPU"}
+{"id": "filter_05", "response": "## QA Team\n\n- **Divya Menon**: QA (Kuala Lumpur) [1]\n- **Farid Nordin**: QA (Cyberjaya) [1]", "latency_ms": 4097.0, "backend": "CPU"}

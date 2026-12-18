@@ -45,7 +45,8 @@ class HybridRetriever(
     private val segmentEmbeddingService: SegmentEmbeddingService,
     private val timelineRepository: TimelineRepository,
     private val retrievalConfig: RetrievalConfig = RetrievalConfig(),
-    private val noteContentResolver: (suspend (String) -> String?)? = null
+    private val noteContentResolver: (suspend (String) -> String?)? = null,
+    private val adaptiveStore: AdaptiveRetrievalStore? = null
 ) {
     companion object {
         private const val TAG = "HybridRetriever"
@@ -751,14 +752,15 @@ class HybridRetriever(
         // threshold. Unsegmented notes skip the prune gate (no segment rows to
         // check) but fuse at UNSEGMENTED_PENALTY so gate-verified evidence
         // outranks unverified-but-lexically-strong notes on equal strength.
+        val effectiveConfig = adaptiveStore?.resolveConfig(plan.intent, retrievalConfig) ?: retrievalConfig
         val unsegmentedKeys = allowedUnsegmentedSources.map { "note_$it" }.toSet()
         val (normalized, loneKeys) = normalize(prunedResults)
-        val fused = fuse(normalized, loneKeys, unsegmentedKeys)
+        val fused = fuse(normalized, loneKeys, unsegmentedKeys, effectiveConfig)
 
         // 8. Threshold rejection + rerank (move the surviving list by fused score).
-        val above = fused.filter { it.score >= retrievalConfig.minimumScore }
+        val above = fused.filter { it.score >= effectiveConfig.minimumScore }
             .sortedByDescending { it.score }
-            .take(retrievalConfig.topK.coerceAtMost(FILTERED_MAX))
+            .take(effectiveConfig.topK.coerceAtMost(FILTERED_MAX))
 
         // 9. Entity context enrichment: look up confirmed entities whose mentions
         // appear in the top results and prepend a compact context entry so the
@@ -1076,18 +1078,20 @@ class HybridRetriever(
     private fun fuse(
         ranked: List<RetrievalResult>,
         loneKeys: Set<String> = emptySet(),
-        unsegmentedKeys: Set<String> = emptySet()
+        unsegmentedKeys: Set<String> = emptySet(),
+        config: RetrievalConfig = retrievalConfig
     ): List<RetrievalResult> {
         return ranked.map { r ->
             var weightedSum = 0f
             var applied = 0f
-            r.bm25Score?.let { weightedSum += it * retrievalConfig.bm25Weight; applied += retrievalConfig.bm25Weight }
-            r.vectorScore?.let { weightedSum += it * retrievalConfig.vectorWeight; applied += retrievalConfig.vectorWeight }
-            r.entityBoost?.let { weightedSum += it * retrievalConfig.entityWeight; applied += retrievalConfig.entityWeight }
-            r.recencyBoost?.let { weightedSum += it * retrievalConfig.recencyWeight; applied += retrievalConfig.recencyWeight }
+            r.bm25Score?.let { weightedSum += it * config.bm25Weight; applied += config.bm25Weight }
+            r.vectorScore?.let { weightedSum += it * config.vectorWeight; applied += config.vectorWeight }
+            r.entityBoost?.let { weightedSum += it * config.entityWeight; applied += config.entityWeight }
+            r.recencyBoost?.let { weightedSum += it * config.recencyWeight; applied += config.recencyWeight }
             var fused = if (applied > 0f) weightedSum / applied else 0f
             if (r.sourceSegmentId in loneKeys) fused *= LONE_CANDIDATE_FACTOR
             if (r.sourceSegmentId in unsegmentedKeys) fused *= UNSEGMENTED_PENALTY
+            adaptiveStore?.let { fused *= it.penaltyMultiplierFor(r.sourceId) }
             r.copy(score = fused.coerceIn(0f, 1f))
         }
     }

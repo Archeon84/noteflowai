@@ -99,7 +99,13 @@ class YouTubeRepository {
         }
     }
 
-    suspend fun fetchCaptions(videoId: String): YouTubeCaptionResult = withContext(Dispatchers.IO) {
+    suspend fun fetchCaptions(videoId: String): YouTubeCaptionResult =
+        fetchCaptions(videoId, allowThirdPartyFallback = false)
+
+    suspend fun fetchCaptions(
+        videoId: String,
+        allowThirdPartyFallback: Boolean
+    ): YouTubeCaptionResult = withContext(Dispatchers.IO) {
         // Strategy 1: Extract transcript params from watch page, then use get_transcript API
         Log.i(TAG, "Strategy 1: Extract transcript params from watch page...")
         val transcriptResult = fetchTranscriptFromWatchPage(videoId)
@@ -136,28 +142,30 @@ class YouTubeRepository {
             )
         }
 
-        // Strategy 4: youtube-transcript.ai free API (no key required)
-        Log.i(TAG, "Strategy 4: youtube-transcript.ai free API...")
-        val freeApiResult = fetchFromYoutubeTranscriptAi(videoId)
-        if (freeApiResult.isNotBlank()) {
-            return@withContext YouTubeCaptionResult(
-                success = true,
-                transcript = freeApiResult,
-                language = "en",
-                source = "youtube_transcript_ai"
-            )
-        }
+        if (allowThirdPartyFallback) {
+            // Strategy 4: youtube-transcript.ai free API (opt-in only for privacy)
+            Log.i(TAG, "Strategy 4: youtube-transcript.ai free API...")
+            val freeApiResult = fetchFromYoutubeTranscriptAi(videoId)
+            if (freeApiResult.isNotBlank()) {
+                return@withContext YouTubeCaptionResult(
+                    success = true,
+                    transcript = freeApiResult,
+                    language = "en",
+                    source = "youtube_transcript_ai"
+                )
+            }
 
-        // Strategy 5: Invidious API (public instances)
-        Log.i(TAG, "Strategy 5: Invidious API...")
-        val invidiousResult = fetchFromInvidious(videoId)
-        if (invidiousResult.isNotBlank()) {
-            return@withContext YouTubeCaptionResult(
-                success = true,
-                transcript = invidiousResult,
-                language = "en",
-                source = "invidious"
-            )
+            // Strategy 5: Invidious API (public instances, opt-in only for privacy)
+            Log.i(TAG, "Strategy 5: Invidious API...")
+            val invidiousResult = fetchFromInvidious(videoId)
+            if (invidiousResult.isNotBlank()) {
+                return@withContext YouTubeCaptionResult(
+                    success = true,
+                    transcript = invidiousResult,
+                    language = "en",
+                    source = "invidious"
+                )
+            }
         }
 
         YouTubeCaptionResult(
@@ -452,7 +460,8 @@ class YouTubeRepository {
         }
 
         // Fetch the caption text - try json3 first, then default XML
-        val captionUrl = "$baseUrl&fmt=json3"
+        val separator = if ('?' in baseUrl) "&" else "?"
+        val captionUrl = "$baseUrl${separator}fmt=json3"
         val text = fetchCaptionText(captionUrl, videoId)
         if (text.isNotBlank()) return text
 

@@ -42,9 +42,11 @@ object AppSignatureVerifier {
      * Checks if the app is executing within a Robolectric or JVM unit-test environment.
      */
     fun isTestEnvironment(): Boolean {
-        return Build.FINGERPRINT.startsWith("robolectric", ignoreCase = true) ||
-               Build.HARDWARE.contains("robolectric", ignoreCase = true) ||
-               Build.DEVICE.contains("robolectric", ignoreCase = true)
+        return BuildConfig.DEBUG && (
+            Build.FINGERPRINT.startsWith("robolectric", ignoreCase = true) ||
+                Build.HARDWARE.contains("robolectric", ignoreCase = true) ||
+                Build.DEVICE.contains("robolectric", ignoreCase = true)
+        )
     }
 
     /**

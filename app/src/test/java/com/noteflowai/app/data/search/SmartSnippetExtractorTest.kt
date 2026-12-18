@@ -163,4 +163,23 @@ class SmartSnippetExtractorTest {
         assertTrue(snippet.text.contains("Hamza - Third Son"))
         assertTrue(snippet.text.contains("8 March 2018"))
     }
+
+    @Test
+    fun `extract expands beyond single context sentence when budget allows`() {
+        val transcript = """
+            Audience: Is coffee allowed during intermittent fasting?
+            Speaker: Let me explain carefully how fasting physiology works.
+            During a strict fast, plain black coffee contains virtually zero calories and does not trigger an insulin response.
+            However, adding milk, cream, or sugar breaks the fasting state immediately because of the caloric load.
+            Always check whether your specific fasting rules permit non-caloric beverages.
+            Unrelated closing announcements follow at the end of the hall event.
+        """.trimIndent()
+
+        val tokens = listOf("coffee", "fasting")
+        val snippet = extractor.extract(transcript, tokens, maxSnippetLength = 750)
+
+        assertTrue(snippet.text.contains("Audience: Is coffee allowed during intermittent fasting?"))
+        assertTrue(snippet.text.contains("plain black coffee contains virtually zero calories"))
+        assertTrue(snippet.text.contains("adding milk, cream, or sugar breaks the fasting state"))
+    }
 }

@@ -148,28 +148,29 @@ class DeepgramRepository {
             retryWithBackoff(maxAttempts = 3, baseDelayMs = 1000) {
                 val call = adaptiveClient.newCall(request)
                 try {
-                    val response = call.execute()
-                    val elapsed = System.currentTimeMillis() - startTime
-                    android.util.Log.i("Deepgram", "Response: HTTP ${response.code} (${elapsed}ms)")
-                    if (!response.isSuccessful) {
-                        val errorBody = response.body?.string() ?: "no body"
-                        android.util.Log.e("Deepgram", "Error body: $errorBody")
-                        val code = response.code
-                        if (code in 400..499 && code != 429) {
-                            throw java.io.IOException("HTTP $code: ${response.message} (not retriable)")
+                    val transcript = call.execute().use { response ->
+                        val elapsed = System.currentTimeMillis() - startTime
+                        android.util.Log.i("Deepgram", "Response: HTTP ${response.code} (${elapsed}ms)")
+                        if (!response.isSuccessful) {
+                            val errorBody = response.body?.string() ?: "no body"
+                            com.noteflowai.app.util.SafeLogger.e("Deepgram", "Error body: ${errorBody.take(500)}")
+                            val code = response.code
+                            if (code in 400..499 && code != 429) {
+                                throw java.io.IOException("HTTP $code: ${response.message} (not retriable)")
+                            }
+                            throw java.io.IOException("HTTP ${response.code}: ${response.message}")
                         }
-                        throw java.io.IOException("HTTP ${response.code}: ${response.message}")
+                        val json = response.body?.string() ?: ""
+                        android.util.Log.i("Deepgram", "Response body: ${json.length} chars")
+                        val res = gson.fromJson(json, DeepgramResponse::class.java)
+                        val alt = res.results.channels.firstOrNull()?.alternatives?.firstOrNull()
+                        alt?.paragraphs?.transcript
+                            ?: alt?.transcript
+                            ?: ""
                     }
-                    val json = response.body?.string() ?: ""
-                    android.util.Log.i("Deepgram", "Response body: ${json.length} chars")
-                    val res = gson.fromJson(json, DeepgramResponse::class.java)
-                    val alt = res.results.channels.firstOrNull()?.alternatives?.firstOrNull()
-                    val transcript = alt?.paragraphs?.transcript
-                        ?: alt?.transcript
-                        ?: ""
                     val totalElapsed = System.currentTimeMillis() - startTime
                     val wpm = if (totalElapsed > 0 && transcript.isNotBlank()) String.format("%.0f", transcript.split(Regex("\\s+")).size * 60000.0 / totalElapsed) else "N/A"
-                    android.util.Log.i("Deepgram", "Transcript length: ${transcript.length} chars, ${elapsed}ms, ~${wpm} wpm equivalent")
+                    android.util.Log.i("Deepgram", "Transcript length: ${transcript.length} chars, ${totalElapsed}ms, ~${wpm} wpm equivalent")
                     // Store in file transcription cache
                     if (transcript.isNotBlank()) {
                         synchronized(fileTranscriptionCache) {

@@ -24,13 +24,42 @@ object ModelDownloader {
     private const val TAG = "ModelDownloader"
     private const val BUFFER_SIZE = 65536
     private const val MAX_ATTEMPTS = 3
+    private val SHA256_HEX_REGEX = Regex("^[0-9a-fA-F]{64}$")
+
+    private val TRUSTED_MODEL_DOMAINS = setOf(
+        "huggingface.co",
+        "hf.co",
+        "github.com",
+        "githubusercontent.com",
+        "storage.googleapis.com"
+    )
+
+    internal fun validateModelUrl(urlString: String) {
+        val parsed = URL(urlString)
+        val scheme = parsed.protocol.lowercase()
+        val host = parsed.host.lowercase()
+        if (scheme != "https") {
+            throw SecurityException("Refusing non-HTTPS model download URL: $scheme://$host")
+        }
+        val trusted = TRUSTED_MODEL_DOMAINS.any { domain ->
+            host == domain || host.endsWith(".$domain")
+        }
+        if (!trusted) {
+            throw SecurityException("Refusing model download from untrusted host: $host")
+        }
+    }
+
+    internal fun extractLinkedSha256(etagHeader: String?): String? {
+        if (etagHeader.isNullOrBlank()) return null
+        val cleaned = etagHeader.trim().removePrefix("W/").trim('"')
+        return cleaned.takeIf { SHA256_HEX_REGEX.matches(it) }?.lowercase()
+    }
 
     /**
-     * Downloads [url] to [destFile].
-     * @param expectedSha256 optional expected SHA-256 hex digest to verify downloaded file integrity.
-     * @param onProgress called with bytes downloaded so far (may briefly exceed
-     *        [expectedSize] if the server under-reports; callers should clamp).
-     * @throws Exception if the file cannot be fetched at the expected size or hash mismatch after retries.
+     * Downloads [url] to [destFile] via a staged `.part` file.
+     * Enforces HTTPS + trusted model host allowlist, verifies `Content-Length`,
+     * and verifies SHA-256 against [expectedSha256] (or HuggingFace `X-Linked-Etag`
+     * LFS SHA-256 when available) before atomically promoting the staged file.
      */
     fun download(
         url: String,
@@ -40,33 +69,77 @@ object ModelDownloader {
     ) {
         // Local-Only Mode blocks model downloads (throws before any traffic).
         com.noteflowai.app.data.NetworkModule.requireNetworkAllowed(url)
-        val expected = getContentLength(url)
+        validateModelUrl(url)
+
+        val headInfo = fetchHeadMetadata(url)
+        val expected = headInfo.contentLength
+        val effectiveSha256 = expectedSha256?.trim()?.takeIf { it.isNotEmpty() } ?: headInfo.linkedSha256
         var lastError: Exception? = null
+        val stagingFile = File(destFile.parentFile, "${destFile.name}.part")
 
         for (attempt in 1..MAX_ATTEMPTS) {
-            destFile.delete()
+            stagingFile.delete()
             try {
-                streamDownload(url, destFile, expected, onProgress)
-                if (expected > 0 && destFile.length() != expected) {
-                    throw Exception("Size mismatch for ${destFile.name}: ${destFile.length()}/$expected bytes")
+                streamDownload(url, stagingFile, expected, onProgress)
+                if (expected > 0 && stagingFile.length() != expected) {
+                    throw Exception("Size mismatch for ${destFile.name}: ${stagingFile.length()}/$expected bytes")
                 }
 
-                if (!expectedSha256.isNullOrBlank()) {
-                    val actualHash = computeSha256(destFile)
-                    if (!actualHash.equals(expectedSha256.trim(), ignoreCase = true)) {
-                        throw SecurityException("SHA-256 mismatch for ${destFile.name}: expected $expectedSha256, got $actualHash")
+                if (!effectiveSha256.isNullOrBlank()) {
+                    val actualHash = computeSha256(stagingFile)
+                    if (!actualHash.equals(effectiveSha256, ignoreCase = true)) {
+                        throw SecurityException("SHA-256 mismatch for ${destFile.name}: expected $effectiveSha256, got $actualHash")
                     }
                 }
 
-                Log.i(TAG, "Downloaded & verified ${destFile.name}: ${destFile.length()} bytes")
+                destFile.parentFile?.mkdirs()
+                val promoted = stagingFile.renameTo(destFile) || try {
+                    java.nio.file.Files.move(
+                        stagingFile.toPath(),
+                        destFile.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                    )
+                    true
+                } catch (_: Throwable) {
+                    false
+                }
+                if (!promoted) {
+                    throw java.io.IOException("Failed to promote verified model file to ${destFile.name}")
+                }
+
+                runCatching { Log.i(TAG, "Downloaded & verified ${destFile.name}: ${destFile.length()} bytes (sha256=${effectiveSha256 != null})") }
                 return
             } catch (e: Exception) {
                 lastError = e
-                Log.w(TAG, "Attempt $attempt/$MAX_ATTEMPTS failed for ${destFile.name}: ${e.message}")
+                runCatching { Log.w(TAG, "Attempt $attempt/$MAX_ATTEMPTS failed for ${destFile.name}: ${e.message}") }
+            } finally {
+                if (stagingFile.exists()) stagingFile.delete()
             }
-            destFile.delete()
         }
         throw lastError ?: Exception("Failed to download ${destFile.name}")
+    }
+
+    private data class HeadMetadata(val contentLength: Long, val linkedSha256: String?)
+
+    private fun fetchHeadMetadata(urlString: String): HeadMetadata {
+        return try {
+            val conn = NetworkModule.openCheckedConnection(
+                urlString = urlString,
+                method = "HEAD",
+                connectTimeoutMs = 15000,
+                readTimeoutMs = 15000
+            )
+            val code = conn.responseCode
+            val len = if (code == HttpURLConnection.HTTP_OK && conn.contentLengthLong > 0) conn.contentLengthLong else 0L
+            val sha = extractLinkedSha256(conn.getHeaderField("X-Linked-Etag") ?: conn.getHeaderField("ETag"))
+            conn.disconnect()
+            HeadMetadata(len, sha)
+        } catch (e: com.noteflowai.app.data.network.LocalOnlyBlockedException) {
+            throw e
+        } catch (e: Exception) {
+            runCatching { Log.w(TAG, "fetchHeadMetadata failed for $urlString: ${e.message}") }
+            HeadMetadata(0L, null)
+        }
     }
 
     /**

@@ -37,7 +37,7 @@ class ChatRepository(context: Context) {
         val files = chatsDir.listFiles { it.extension == "json" } ?: emptyArray()
         val sessions = files.mapNotNull { file ->
             try {
-                file.readText().let { gson.fromJson(it, ChatSession::class.java) }
+                com.noteflowai.app.security.EncryptedFileStore.readText(file).let { gson.fromJson(it, ChatSession::class.java) }
             } catch (e: Exception) {
                 null
             }
@@ -51,7 +51,7 @@ class ChatRepository(context: Context) {
             val file = File(chatsDir, "$safeId.json")
             if (!isWithinDirectory(file, chatsDir)) return@withContext
             val json = gson.toJson(session)
-            com.noteflowai.app.data.AtomicJsonFile.write(file, json)
+            com.noteflowai.app.security.EncryptedFileStore.writeText(file, json)
             refresh()
         }
     }
@@ -73,7 +73,7 @@ class ChatRepository(context: Context) {
             if (!isWithinDirectory(file, chatsDir)) return@withContext null
             if (file.exists()) {
                 try {
-                    gson.fromJson(file.readText(), ChatSession::class.java)
+                    gson.fromJson(com.noteflowai.app.security.EncryptedFileStore.readText(file), ChatSession::class.java)
                 } catch (e: Exception) {
                     null
                 }

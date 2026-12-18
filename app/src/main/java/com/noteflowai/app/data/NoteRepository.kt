@@ -30,12 +30,6 @@ class NoteRepository(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val gson = Gson()
 
-    private fun sanitizeFileName(name: String): String {
-        return name.replace(Regex("[/\\\\]"), "_")
-                   .replace("..", "_")
-                   .take(200)
-    }
-
     private fun isWithinDirectory(file: File, dir: File): Boolean {
         val dirPath = dir.canonicalPath
         val filePath = file.canonicalPath
@@ -61,7 +55,7 @@ class NoteRepository(private val context: Context) {
             val epoch = file.lastModified()
             if (file.extension == "json") {
                 try {
-                    val json = file.readText()
+                    val json = com.noteflowai.app.security.EncryptedFileStore.readText(file)
                     try {
                         val note = gson.fromJson(json, NoteFile::class.java).sanitized()
                         val createdEpoch = if (note.createdAtEpoch > 0) note.createdAtEpoch else epoch
@@ -104,7 +98,7 @@ class NoteRepository(private val context: Context) {
                     )
                 }
             } else {
-                val content = file.readText()
+                val content = com.noteflowai.app.security.EncryptedFileStore.readText(file)
                 NoteFile(
                     fileName = file.name,
                     lastModified = dateFormat.format(Date(epoch)),
@@ -213,7 +207,7 @@ class NoteRepository(private val context: Context) {
         pinned: Boolean = false
     ): NoteFile? {
         val safeName = sanitizeFileName(fileName)
-        val jsonName = if (safeName.endsWith(".txt")) safeName.replace(".txt", ".json") else if (safeName.endsWith(".json")) safeName else "$safeName.json"
+        val jsonName = toJsonNoteFileName(safeName)
         val file = File(notesDir, jsonName)
         if (!isWithinDirectory(file, notesDir)) return null
 
@@ -228,7 +222,10 @@ class NoteRepository(private val context: Context) {
 
         if (file.exists() && file.extension == "json") {
             try {
-                val existingNote = gson.fromJson(file.readText(), NoteFile::class.java)?.sanitized()
+                val existingNote = gson.fromJson(
+                    com.noteflowai.app.security.EncryptedFileStore.readText(file),
+                    NoteFile::class.java
+                )?.sanitized()
                 if (existingNote != null) {
                     if (existingNote.createdAtEpoch > 0) {
                         existingCreatedAtEpoch = existingNote.createdAtEpoch
@@ -268,7 +265,7 @@ class NoteRepository(private val context: Context) {
             createdAt = existingCreatedAt,
             createdAtEpoch = existingCreatedAtEpoch
         )
-        AtomicJsonFile.write(file, gson.toJson(note))
+        com.noteflowai.app.security.EncryptedFileStore.writeText(file, gson.toJson(note))
 
         // Delete old .txt if it exists
         val oldTxt = File(notesDir, safeName.removeSuffix(".json").removeSuffix(".txt") + ".txt")
@@ -313,9 +310,9 @@ class NoteRepository(private val context: Context) {
             val file = File(notesDir, sanitizeFileName(fileName))
             if (!isWithinDirectory(file, notesDir)) return@withContext
             if (file.exists() && file.extension == "json") {
-                val note = gson.fromJson(file.readText(), NoteFile::class.java).sanitized()
+                val note = gson.fromJson(com.noteflowai.app.security.EncryptedFileStore.readText(file), NoteFile::class.java).sanitized()
                 val updated = note.copy(category = category)
-                AtomicJsonFile.write(file, gson.toJson(updated))
+                com.noteflowai.app.security.EncryptedFileStore.writeText(file, gson.toJson(updated))
                 updateNoteInList(updated)
             }
         }
@@ -328,9 +325,9 @@ class NoteRepository(private val context: Context) {
             if (!file.exists()) return@withContext ""
             if (file.extension == "json") {
                 try {
-                    gson.fromJson(file.readText(), NoteFile::class.java).sanitized().content
+                    gson.fromJson(com.noteflowai.app.security.EncryptedFileStore.readText(file), NoteFile::class.java).sanitized().content
                 } catch (e: Exception) { "" }
-            } else file.readText()
+            } else com.noteflowai.app.security.EncryptedFileStore.readText(file)
         }
     }
 
@@ -349,9 +346,9 @@ class NoteRepository(private val context: Context) {
         if (!isWithinDirectory(file, notesDir) || !file.exists()) return@withContext null
         return@withContext try {
             if (file.extension == "json") {
-                gson.fromJson(file.readText(), NoteFile::class.java)?.sanitized()
+                gson.fromJson(com.noteflowai.app.security.EncryptedFileStore.readText(file), NoteFile::class.java)?.sanitized()
             } else {
-                val content = file.readText()
+                val content = com.noteflowai.app.security.EncryptedFileStore.readText(file)
                 NoteFile(fileName = safeName, lastModified = "", preview = content.take(200), content = content)
             }
         } catch (e: Exception) { null }
@@ -387,9 +384,9 @@ class NoteRepository(private val context: Context) {
 
             if (oldFile.exists() && !newFile.exists()) {
                 if (oldFile.extension == "json") {
-                    val note = gson.fromJson(oldFile.readText(), NoteFile::class.java).sanitized()
+                    val note = gson.fromJson(com.noteflowai.app.security.EncryptedFileStore.readText(oldFile), NoteFile::class.java).sanitized()
                     val updated = note.copy(fileName = cleanNewName)
-                    AtomicJsonFile.write(newFile, gson.toJson(updated))
+                    com.noteflowai.app.security.EncryptedFileStore.writeText(newFile, gson.toJson(updated))
                     oldFile.delete()
                     // Update in-memory list: remove old, add updated
                     removeNoteFromList(safeOldName)
@@ -409,9 +406,9 @@ class NoteRepository(private val context: Context) {
             val file = File(notesDir, sanitizeFileName(fileName))
             if (!isWithinDirectory(file, notesDir)) return@withContext
             if (file.exists() && file.extension == "json") {
-                val note = gson.fromJson(file.readText(), NoteFile::class.java).sanitized()
+                val note = gson.fromJson(com.noteflowai.app.security.EncryptedFileStore.readText(file), NoteFile::class.java).sanitized()
                 val updated = note.copy(pinned = !note.pinned)
-                AtomicJsonFile.write(file, gson.toJson(updated))
+                com.noteflowai.app.security.EncryptedFileStore.writeText(file, gson.toJson(updated))
                 updateNoteInList(updated)
                 notifyWidgetSafely()
             }
@@ -423,9 +420,9 @@ class NoteRepository(private val context: Context) {
             val file = File(notesDir, sanitizeFileName(fileName))
             if (!isWithinDirectory(file, notesDir)) return@withContext
             if (file.exists() && file.extension == "json") {
-                val note = gson.fromJson(file.readText(), NoteFile::class.java).sanitized()
+                val note = gson.fromJson(com.noteflowai.app.security.EncryptedFileStore.readText(file), NoteFile::class.java).sanitized()
                 val updated = note.copy(tags = tags.distinctBy { it.lowercase() })
-                AtomicJsonFile.write(file, gson.toJson(updated))
+                com.noteflowai.app.security.EncryptedFileStore.writeText(file, gson.toJson(updated))
                 updateNoteInList(updated)
             }
         }
@@ -434,6 +431,21 @@ class NoteRepository(private val context: Context) {
     companion object {
         @Volatile
         private var INSTANCE: NoteRepository? = null
+
+        fun sanitizeFileName(name: String): String {
+            return name.replace(Regex("[/\\\\]"), "_")
+                .replace("..", "_")
+                .take(200)
+        }
+
+        fun toJsonNoteFileName(fileName: String): String {
+            val safeName = sanitizeFileName(fileName)
+            return when {
+                safeName.endsWith(".txt") -> safeName.removeSuffix(".txt") + ".json"
+                safeName.endsWith(".json") -> safeName
+                else -> "$safeName.json"
+            }
+        }
 
         fun getInstance(context: Context): NoteRepository {
             return INSTANCE ?: synchronized(this) {

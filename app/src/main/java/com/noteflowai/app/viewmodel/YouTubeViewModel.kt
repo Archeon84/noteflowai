@@ -75,7 +75,8 @@ class YouTubeViewModel(application: Application) : AndroidViewModel(application)
                 val title = repository.fetchVideoTitle(videoId)
                 _uiState.value = _uiState.value.copy(videoTitle = title)
 
-                val result = repository.fetchCaptions(videoId)
+                val allowThirdPartyFallback = settingsManager.allowThirdPartyYouTubeFallback.first()
+                val result = repository.fetchCaptions(videoId, allowThirdPartyFallback = allowThirdPartyFallback)
                 if (result.success) {
                     _uiState.value = _uiState.value.copy(
                         isLoading = false,

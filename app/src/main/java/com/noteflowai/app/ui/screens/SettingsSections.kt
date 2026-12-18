@@ -15,6 +15,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import com.noteflowai.app.data.llm.AvailableModels
+import com.noteflowai.app.data.llm.DeviceRamTier
 import com.noteflowai.app.data.llm.ModelId
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -387,10 +388,13 @@ fun AiIntelligenceSection(viewModel: MainViewModel) {
 
                 Spacer(modifier = Modifier.height(AppSpacing.sm))
 
+                val deviceRamTier = remember(context) { DeviceRamTier.detect(context) }
+
                 AvailableModels.ALL.forEach { modelInfo ->
                     val isDownloaded = downloadedModels.contains(modelInfo.id.id)
                     val isActive = activeModelId == modelInfo.id.id
                     val isCurrentlyDownloading = isLlamaDownloading && downloadingModelId == modelInfo.id.id
+                    val isRamCompatible = modelInfo.isCompatibleWith(deviceRamTier)
 
                     Card(
                         colors = CardDefaults.cardColors(
@@ -452,11 +456,20 @@ fun AiIntelligenceSection(viewModel: MainViewModel) {
                                             }
                                         }
                                     }
+                                    val sizeLabel = stringResource(R.string.settings_model_size_format, modelInfo.approximateSizeMb / 1000.0)
+                                    val metaLine = if (modelInfo.hardwareHint.isNotBlank()) "$sizeLabel · ${modelInfo.hardwareHint}" else sizeLabel
                                     Text(
-                                        text = stringResource(R.string.settings_model_size_format, modelInfo.approximateSizeMb / 1000.0),
+                                        text = metaLine,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                                     )
+                                    if (!isRamCompatible) {
+                                        Text(
+                                            text = "Requires ${modelInfo.minRamGb} GB+ RAM (device: ${deviceRamTier.label}) — may run out of memory",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
                                 }
 
                                 if (isDownloaded) {

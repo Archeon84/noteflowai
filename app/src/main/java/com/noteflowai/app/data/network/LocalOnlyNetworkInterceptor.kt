@@ -20,6 +20,17 @@ class LocalOnlyNetworkInterceptor(
 
     companion object {
         private val LOCAL_HOSTS = setOf("127.0.0.1", "localhost", "10.0.2.2")
+        private val SENSITIVE_CROSS_ORIGIN_HEADERS = setOf(
+            "authorization",
+            "proxy-authorization",
+            "cookie",
+            "x-subscription-token",
+            "x-api-key",
+            "x-goog-api-key",
+            "api-key",
+            "x-auth-token",
+            "token"
+        )
     }
 
     private fun validateRequestHost(url: HttpUrl) {
@@ -45,6 +56,10 @@ class LocalOnlyNetworkInterceptor(
 
             val scheme = targetUrl.scheme.lowercase()
             if (scheme != "http" && scheme != "https") return response
+            if (currentRequest.url.scheme.equals("https", ignoreCase = true) && scheme == "http") {
+                response.close()
+                throw java.io.IOException("Refusing HTTPS-to-HTTP downgrade redirect to ${targetUrl.host}")
+            }
 
             response.close()
             val nextBuilder = currentRequest.newBuilder().url(targetUrl)
@@ -59,7 +74,11 @@ class LocalOnlyNetworkInterceptor(
                 targetUrl.port != currentRequest.url.port ||
                 targetUrl.scheme != currentRequest.url.scheme
             ) {
-                nextBuilder.removeHeader("Authorization")
+                for (headerName in currentRequest.headers.names()) {
+                    if (headerName.lowercase() in SENSITIVE_CROSS_ORIGIN_HEADERS) {
+                        nextBuilder.removeHeader(headerName)
+                    }
+                }
             }
             currentRequest = nextBuilder.build()
             redirects++

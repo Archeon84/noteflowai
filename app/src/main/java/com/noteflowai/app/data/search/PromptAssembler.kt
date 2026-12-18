@@ -67,9 +67,11 @@ class PromptAssembler {
         val ragSources = mutableListOf<RagSource>()
         var tokenBudget = maxContextChars
 
-        // Add intent-specific preamble
+        // Add intent-specific preamble and reserve space for trailing intent instructions
+        // so assembled promptFragment stays within maxContextChars.
         sb.appendLine(getIntentPreamble(plan))
-        tokenBudget -= sb.length
+        val intentInstructions = getIntentInstructions(plan)
+        tokenBudget -= (sb.length + intentInstructions.length)
 
         // Hoisted: identical tokenization was recomputed per result.
         val queryTokens = tokenize(plan.queryText)
@@ -77,7 +79,7 @@ class PromptAssembler {
         // Select candidates that fit within token budget in relevance rank order
         val candidates = mutableListOf<AssembledCandidate>()
         val perExcerptBudget = if (results.isNotEmpty()) {
-            (tokenBudget / results.size).coerceIn(1000, EXCERPT_MAX_CHARS)
+            (tokenBudget / results.size).coerceIn(450, EXCERPT_MAX_CHARS)
         } else {
             EXCERPT_MAX_CHARS
         }
@@ -148,7 +150,7 @@ class PromptAssembler {
         }
 
         // Add intent-specific instructions
-        sb.appendLine(getIntentInstructions(plan))
+        sb.appendLine(intentInstructions)
 
         return Pair(sb.toString(), ragSources)
     }

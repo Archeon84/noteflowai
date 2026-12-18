@@ -56,7 +56,9 @@ class GoogleDriveManager(private val context: Context) {
                 EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
             )
         } catch (e: Exception) {
-            if (!com.noteflowai.app.security.AppSignatureVerifier.isTestEnvironment()) {
+            if (!com.noteflowai.app.BuildConfig.DEBUG ||
+                !com.noteflowai.app.security.AppSignatureVerifier.isTestEnvironment()
+            ) {
                 throw IllegalStateException("Android KeyStore unavailable for Drive token storage", e)
             }
             context.getSharedPreferences("${SECURE_TOKEN_PREFS_NAME}_fallback", Context.MODE_PRIVATE)
@@ -160,6 +162,27 @@ class GoogleDriveManager(private val context: Context) {
                     ClearTokenRequest.builder().setToken(tokenToClear).build()
                 )
             } catch (_: Exception) {}
+            // Best-effort server-side OAuth grant revocation (respecting Local-Only Mode)
+            if (!NetworkModule.isLocalOnly()) {
+                Thread {
+                    runCatching {
+                        val conn = NetworkModule.openCheckedConnection(
+                            urlString = "https://oauth2.googleapis.com/revoke",
+                            method = "POST",
+                            connectTimeoutMs = 10_000,
+                            readTimeoutMs = 10_000
+                        )
+                        conn.doOutput = true
+                        conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+                        conn.outputStream.use { os ->
+                            val body = "token=${java.net.URLEncoder.encode(tokenToClear, "UTF-8")}"
+                            os.write(body.toByteArray(Charsets.UTF_8))
+                        }
+                        conn.responseCode
+                        conn.disconnect()
+                    }
+                }.start()
+            }
         }
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
@@ -267,10 +290,26 @@ class GoogleDriveManager(private val context: Context) {
                 return@withContext DriveDownloadResult(false, "Invalid backup filename")
             }
 
-            drive.files().get(latest.id).executeMediaAsInputStream().use { input ->
-                FileOutputStream(destFile).use { output ->
-                    input.copyTo(output)
+            val maxDownloadBytes = BackupManager.MAX_RESTORE_TOTAL_BYTES
+            var totalDownloaded = 0L
+            try {
+                drive.files().get(latest.id).executeMediaAsInputStream().use { input ->
+                    FileOutputStream(destFile).use { output ->
+                        val buf = ByteArray(8192)
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read == -1) break
+                            totalDownloaded += read
+                            if (totalDownloaded > maxDownloadBytes) {
+                                throw IllegalArgumentException("Drive backup exceeds maximum allowed size ($maxDownloadBytes bytes)")
+                            }
+                            output.write(buf, 0, read)
+                        }
+                    }
                 }
+            } catch (e: Exception) {
+                destFile.delete()
+                throw e
             }
 
             Log.i(TAG, "Downloaded: $safeFileName (${latest.size} bytes)")

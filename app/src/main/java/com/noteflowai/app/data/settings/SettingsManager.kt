@@ -70,7 +70,9 @@ class SettingsManager(
                 EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
             )
         } catch (e: Exception) {
-            if (!com.noteflowai.app.security.AppSignatureVerifier.isTestEnvironment()) {
+            if (!com.noteflowai.app.BuildConfig.DEBUG ||
+                !com.noteflowai.app.security.AppSignatureVerifier.isTestEnvironment()
+            ) {
                 throw IllegalStateException(
                     "Android KeyStore unavailable; refusing insecure plaintext storage fallback",
                     e
@@ -177,6 +179,7 @@ class SettingsManager(
         val ENABLE_EVALUATION_DASHBOARD = booleanPreferencesKey("enable_evaluation_dashboard")
         val ENABLE_SEGMENT_INDEXING = booleanPreferencesKey("enable_segment_indexing")
         val IS_LOCAL_ONLY_MODE = booleanPreferencesKey("is_local_only_mode")
+        val ALLOW_THIRD_PARTY_YOUTUBE_FALLBACK = booleanPreferencesKey("allow_third_party_youtube_fallback")
         val ENABLE_LOCAL_LLM_FALLBACK = booleanPreferencesKey("enable_local_llm_fallback")
         val LOCAL_LLM_MODEL_ID = stringPreferencesKey("local_llm_model_id")
 
@@ -287,6 +290,13 @@ class SettingsManager(
 
     suspend fun setLocalOnlyMode(enabled: Boolean) {
         dataStore.edit { it[IS_LOCAL_ONLY_MODE] = enabled }
+    }
+
+    val allowThirdPartyYouTubeFallback: Flow<Boolean> =
+        dataStore.data.map { it[ALLOW_THIRD_PARTY_YOUTUBE_FALLBACK] ?: false }
+
+    suspend fun setAllowThirdPartyYouTubeFallback(enabled: Boolean) {
+        dataStore.edit { it[ALLOW_THIRD_PARTY_YOUTUBE_FALLBACK] = enabled }
     }
 
     val enableLocalLlmFallback: Flow<Boolean> = dataStore.data.map { it[ENABLE_LOCAL_LLM_FALLBACK] ?: true }

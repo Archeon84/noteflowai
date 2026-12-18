@@ -52,7 +52,7 @@ object OfflineRagPromptBuilder {
 
             // 4. Strict Offline RAG Rule System
             appendLine("=== STRICT OFFLINE RAG RULES ===")
-            appendLine("1. FACTUAL GROUNDING: Answer strictly using the RETRIEVED NOTE EVIDENCE above. Never fabricate facts, dates, or note contents.")
+            appendLine("1. FACTUAL GROUNDING: Answer strictly using the RETRIEVED NOTE EVIDENCE above. Never fabricate facts, dates, or note contents. Include ONLY the specific people, roles, or items asked for; omit unrequested family members or entries.")
             appendLine("2. TEMPORAL RESOLUTION: Use the [TEMPORAL CONTEXT] to resolve relative time expressions (e.g., 'yesterday', 'last month', 'tomorrow'). Note timestamps indicate when information was recorded.")
             appendLine("3. CONFLICT HANDLING: If notes contain contradictory information, prioritize the note with the more recent 'Modified' or 'Created' date and mention the update.")
             appendLine("4. CITATION SYNTAX:")
@@ -88,12 +88,12 @@ object OfflineRagPromptBuilder {
      */
     fun getOfflineFormattingAndGroundingDirectives(): String = """
 === RESPONSE FORMATTING & FACTUAL GROUNDING ===
-1. FACTUAL GROUNDING: Answer strictly and only from the retrieved note evidence. Never fabricate facts, dates, names, or note contents.
+1. FACTUAL GROUNDING: Answer strictly and only from the retrieved note evidence. Never fabricate facts, dates, names, or note contents. Include ONLY the specific people, roles, or items asked for; omit unrequested family members or entries. If notes conflict, prioritize the note with the more recent 'Modified' or 'Created' date and resolve relative dates using [TEMPORAL CONTEXT].
 2. HONEST REFUSAL: If the retrieved notes do not contain the answer, reply: "Based on your notes, I don't have information about [topic]." Do not invent details.
 3. STRUCTURED HEADINGS: Organize your response with Markdown headings (## Section Title) to separate distinct sections.
 4. BULLET POINTS: Use bullet points (- ) for lists, details, takeaways, or actionable items.
 5. HIGHLIGHT KEY TERMS: Use **bold** for section labels and names. Never wrap dates, years, or numbers in asterisks (write 3 May 2008, not **3 May 2008**).
-6. CONCISE & READABLE: Keep paragraphs short (1-2 sentences) for mobile display. Never output a solid wall of plain text.
+6. CONCISE & READABLE: Write in warm, friendly, natural English with helpful context and full-sentence bullet points (avoid clipped 2-word fragments) while keeping paragraphs clear (1-2 sentences) for mobile display. Never output a solid wall of plain text.
 7. CITATIONS: Place citation tags like [1] or [2] immediately after each supported statement.
 8. EXACT NUMBERS & DATES FIDELITY:
    - When citing dates, identity card numbers, phone numbers, codes, or numerical values, copy them EXACTLY and COMPLETELY from the note evidence.
@@ -113,6 +113,20 @@ object OfflineRagPromptBuilder {
 """.trim()
 
     /**
+     * Compact grounding & formatting directives for 2048-context on-device models (e.g. Qwen 3.5 0.8B).
+     * Preserves all RAG accuracy, role-filtering, citation, and verbatim-date rules while saving
+     * ~1,000 chars (~250 prefill tokens) so retrieved note evidence is never truncated.
+     */
+    fun getCompactOfflineFormattingAndGroundingDirectives(): String = """
+=== OFFLINE RAG RULES ===
+- Answer strictly from the retrieved notes in friendly, clear natural English (or match the user's language). Include ONLY the specific people, roles, or items asked for; omit unrequested entries.
+- Start with a helpful opening sentence, then explain relevant details using ## headings, complete-sentence bullets, and inline [N] citations.
+- If missing, reply: "Based on your notes, I don't have information about [topic]."
+- Copy dates, IC/NRICs, and codes verbatim without asterisks around digits. Don't confuse ICs or timestamps with content dates.
+- If notes conflict, prefer the latest Modified date and explain the update.
+""".trim()
+
+    /**
      * Formatting and grounding directives for on-device LLM when answering in
      * "Talk with AI Assistant" mode with web search results.
      */
@@ -123,7 +137,7 @@ object OfflineRagPromptBuilder {
 3. STRUCTURED HEADINGS: Organize your response with Markdown headings (## Section Title) to separate distinct sections.
 4. BULLET POINTS: Use bullet points (- ) for lists, details, takeaways, or actionable items.
 5. HIGHLIGHT KEY TERMS: Use **bold** for key terms, metrics, dates, and names.
-6. CONCISE & READABLE: Keep paragraphs short (1-2 sentences) for mobile display. Never output a solid wall of plain text.
+6. CONCISE & READABLE: Write in warm, friendly, natural English with helpful context and full-sentence bullet points (avoid clipped 2-word fragments) while keeping paragraphs clear (1-2 sentences) for mobile display. Never output a solid wall of plain text.
 7. NO NOTE REFUSAL: Do NOT state that information is missing from notes; you are an AI assistant answering with web search and general knowledge.
 """.trim()
 
@@ -133,7 +147,7 @@ object OfflineRagPromptBuilder {
      */
     fun getOfflineGeneralKnowledgeDirectives(): String = """
 === RESPONSE FORMATTING & GENERAL KNOWLEDGE ===
-1. GENERAL KNOWLEDGE: Answer the user's question accurately, helpfully, and concisely using your own general knowledge.
+1. GENERAL KNOWLEDGE: Answer the user's question accurately, warmly, and thoroughly in clear, friendly natural English using your general knowledge.
 2. NO CITATIONS: Do NOT include citation tags or markers (such as [1], [2]) in your response.
 3. NO NOTE REFUSAL: Do NOT state that information is missing from notes or refuse based on notes. You are an AI assistant answering directly from your general knowledge.
 4. STRUCTURED HEADINGS: Organize your response with Markdown headings (## Section Title) to separate distinct sections.
@@ -157,6 +171,28 @@ object OfflineRagPromptBuilder {
         "at", "by", "from", "an", "be", "this", "that", "are", "or", "was", "will",
         "your", "my", "have", "has", "not", "but", "about", "can", "also"
     )
+
+    private val REFUSAL_MARKERS = listOf(
+        "don't have information",
+        "do not have information",
+        "no information",
+        "couldn't find",
+        "could not find",
+        "not found in your notes",
+        "not mentioned in your notes",
+        "not available in",
+        "not explicitly stated",
+        "not specified",
+        "no relevant notes",
+        "no notes found",
+        "based on your notes, i don't"
+    )
+
+    fun isRefusalResponse(text: String): Boolean {
+        if (text.isBlank()) return false
+        val lower = text.lowercase()
+        return REFUSAL_MARKERS.any { lower.contains(it) }
+    }
 
     /**
      * Post-hoc grounding fallback: if on-device model did not emit [N] citation tags,
@@ -185,19 +221,8 @@ object OfflineRagPromptBuilder {
 
                     if (words.size < 3) return@joinToString sentence
 
-                    val lowerSentence = cleanSentence.lowercase()
                     // Never attach citations to refusal or lack-of-evidence statements
-                    if (lowerSentence.contains("don't have information") ||
-                        lowerSentence.contains("do not have information") ||
-                        lowerSentence.contains("no information") ||
-                        lowerSentence.contains("couldn't find") ||
-                        lowerSentence.contains("could not find") ||
-                        lowerSentence.contains("not found in your notes") ||
-                        lowerSentence.contains("not mentioned in your notes") ||
-                        lowerSentence.contains("no relevant notes") ||
-                        lowerSentence.contains("no notes found") ||
-                        lowerSentence.contains("based on your notes, i don't")
-                    ) {
+                    if (isRefusalResponse(cleanSentence)) {
                         return@joinToString sentence
                     }
 
@@ -236,6 +261,161 @@ object OfflineRagPromptBuilder {
     }
 
     const val DEFAULT_LOCAL_PROMPT_MAX_CHARS = 10_000
+
+    /**
+     * A single structured conversation turn for LiteRT-LM's native chat template engine.
+     * Avoids manually embedding model-specific tags like `<start_of_turn>` or `<|im_start|>`.
+     */
+    data class LocalChatTurn(
+        val isModel: Boolean,
+        val content: String
+    )
+
+    data class LocalConversationPayload(
+        val systemInstruction: String?,
+        val history: List<LocalChatTurn>,
+        val prompt: String
+    ) {
+        val totalChars: Int
+            get() = (systemInstruction?.length ?: 0) +
+                history.sumOf { it.content.length } +
+                prompt.length
+    }
+
+    /**
+     * Splits recent chat turns + system directives into a clean payload suitable for
+     * LiteRT-LM's `ConversationConfig(systemInstruction, initialMessages)` and `sendMessageAsync(prompt)`.
+     */
+    fun buildLocalConversationPayload(
+        systemContent: String,
+        recentTurns: List<LocalChatTurn>,
+        histCapLast: Int = Int.MAX_VALUE,
+        histCapRest: Int = 500,
+        maxTotalChars: Int = DEFAULT_LOCAL_PROMPT_MAX_CHARS,
+        dropPriorRefusals: Boolean = false
+    ): LocalConversationPayload {
+        val cleanSystem = systemContent.trim().takeIf { it.isNotBlank() }
+        val nonEmptyTurns = recentTurns.filter { it.content.isNotBlank() }
+
+        if (nonEmptyTurns.isEmpty()) {
+            return clampConversationPayload(
+                LocalConversationPayload(
+                    systemInstruction = null,
+                    history = emptyList(),
+                    prompt = cleanSystem.orEmpty()
+                ),
+                maxChars = maxTotalChars
+            )
+        }
+
+        val cappedTurns = nonEmptyTurns.mapIndexed { idx, turn ->
+            val cap = if (idx == nonEmptyTurns.lastIndex) histCapLast else histCapRest
+            turn.copy(content = turn.content.take(cap))
+        }
+
+        val lastUserIdx = cappedTurns.indexOfLast { !it.isModel }
+        val (rawHistory, latestPrompt) = if (lastUserIdx >= 0) {
+            cappedTurns.subList(0, lastUserIdx) to cappedTurns[lastUserIdx].content
+        } else {
+            cappedTurns to "Please continue."
+        }
+
+        val history = if (dropPriorRefusals) dropRefusalPairs(rawHistory) else rawHistory
+
+        return clampConversationPayload(
+            LocalConversationPayload(
+                systemInstruction = cleanSystem,
+                history = history,
+                prompt = latestPrompt
+            ),
+            maxChars = maxTotalChars
+        )
+    }
+
+    private fun dropRefusalPairs(history: List<LocalChatTurn>): List<LocalChatTurn> {
+        if (history.isEmpty()) return emptyList()
+        val kept = mutableListOf<LocalChatTurn>()
+        for (turn in history) {
+            if (turn.isModel && isRefusalResponse(turn.content)) {
+                if (kept.isNotEmpty() && !kept.last().isModel) {
+                    kept.removeAt(kept.lastIndex)
+                }
+            } else {
+                kept.add(turn)
+            }
+        }
+        while (kept.isNotEmpty() && kept.first().isModel) {
+            kept.removeAt(0)
+        }
+        return kept
+    }
+
+    /**
+     * Clamps a structured conversation payload to fit within [maxChars]:
+     * 1. Drops oldest history turns first (never leaving a dangling leading assistant turn).
+     * 2. Trims excess middle of `systemInstruction` while preserving directives + latest user prompt.
+     * 3. Clamps `prompt` only if it alone exceeds the remaining budget.
+     */
+    fun clampConversationPayload(
+        payload: LocalConversationPayload,
+        maxChars: Int = DEFAULT_LOCAL_PROMPT_MAX_CHARS
+    ): LocalConversationPayload {
+        // Drop any dangling leading assistant turn before checking budget.
+        val normalizedHistory = payload.history.toMutableList()
+        while (normalizedHistory.isNotEmpty() && normalizedHistory.first().isModel) {
+            normalizedHistory.removeAt(0)
+        }
+        if (normalizedHistory.size != payload.history.size) {
+            val normalizedPayload = payload.copy(history = normalizedHistory)
+            if (normalizedPayload.totalChars <= maxChars) return normalizedPayload
+        } else if (payload.totalChars <= maxChars) {
+            return payload
+        }
+
+        // Step 1: Drop oldest history turns while over budget
+        val trimmedHistory = normalizedHistory
+        var sys = payload.systemInstruction
+        var prompt = payload.prompt
+
+        fun currentLen(): Int =
+            (sys?.length ?: 0) + trimmedHistory.sumOf { it.content.length } + prompt.length
+
+        while (trimmedHistory.isNotEmpty() && currentLen() > maxChars) {
+            trimmedHistory.removeAt(0)
+        }
+        while (trimmedHistory.isNotEmpty() && trimmedHistory.first().isModel) {
+            trimmedHistory.removeAt(0)
+        }
+
+        if (currentLen() <= maxChars) {
+            return LocalConversationPayload(sys, trimmedHistory, prompt)
+        }
+
+        // Step 2: Preserve up to 35% of budget for user prompt, allocate remainder to systemInstruction
+        val promptCap = (maxChars * 0.35).toInt().coerceAtLeast(256)
+        if (prompt.length > promptCap && !sys.isNullOrEmpty()) {
+            prompt = clampPromptToSafeBudget(prompt, maxChars = promptCap)
+        }
+
+        val remainingForSystem = (maxChars - prompt.length).coerceAtLeast(0)
+        if (!sys.isNullOrEmpty() && sys.length > remainingForSystem) {
+            sys = if (remainingForSystem >= 200) {
+                clampPromptToSafeBudget(sys, maxChars = remainingForSystem)
+            } else {
+                sys.take(remainingForSystem)
+            }
+        }
+
+        if (prompt.length > maxChars) {
+            prompt = clampPromptToSafeBudget(prompt, maxChars = maxChars)
+        }
+
+        return LocalConversationPayload(
+            systemInstruction = sys?.takeIf { it.isNotBlank() },
+            history = trimmedHistory,
+            prompt = prompt
+        )
+    }
 
     /**
      * Clamps an on-device LLM prompt to prevent exceeding the model's physical token capacity.

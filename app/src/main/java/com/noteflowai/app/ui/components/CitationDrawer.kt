@@ -212,15 +212,9 @@ fun CitationDrawer(
                 onClick = {
                     Haptics.tick(context)
                     onDismiss()
-                    if (isWebSource && (sourceFileName.startsWith("http://") || sourceFileName.startsWith("https://"))) {
-                        try {
-                            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(sourceFileName)).apply {
-                                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            context.startActivity(intent)
-                        } catch (e: Exception) {
-                            android.util.Log.w("CitationDrawer", "Failed to open web URL: $sourceFileName", e)
-                        }
+                    if (isWebSource) {
+                        com.noteflowai.app.data.memory.repository.SourceNavigator(context)
+                            .openExternalUrl(sourceFileName)
                     } else {
                         onOpenSourceNote(sourceFileName, quoteText)
                     }

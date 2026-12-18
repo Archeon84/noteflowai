@@ -41,9 +41,19 @@ object AtomicJsonFile {
                 block(writer)
                 writer.flush()
             }
-            if (!tmp.renameTo(file)) {
+            val moved = tmp.renameTo(file) || try {
+                java.nio.file.Files.move(
+                    tmp.toPath(),
+                    file.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING
+                )
+                true
+            } catch (_: Throwable) {
+                false
+            }
+            if (!moved) {
                 tmp.delete()
-                Log.w(TAG, "Atomic rename failed for ${file.name} — previous file kept")
+                runCatching { Log.w(TAG, "Atomic rename failed for ${file.name} — previous file kept") }
                 false
             } else {
                 // A stale tmp from a crashed write is overwritten next time;
@@ -52,7 +62,7 @@ object AtomicJsonFile {
                 true
             }
         } catch (t: Throwable) {
-            Log.w(TAG, "Atomic writeStream failed for ${file.name}: ${t.message}")
+            runCatching { Log.w(TAG, "Atomic writeStream failed for ${file.name}: ${t.message}") }
             false
         }
     }

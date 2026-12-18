@@ -1,0 +1,495 @@
+{
+  "summary": {
+    "total": 29,
+    "passed": 13,
+    "overall_pass_rate": 0.4483,
+    "by_category": {
+      "verbatim_numeric": {
+        "total": 5,
+        "passed": 1,
+        "pass_rate": 0.2
+      },
+      "multi_note_citations": {
+        "total": 4,
+        "passed": 2,
+        "pass_rate": 0.5
+      },
+      "refusal_and_partial": {
+        "total": 5,
+        "passed": 4,
+        "pass_rate": 0.8
+      },
+      "temporal_and_conflict": {
+        "total": 4,
+        "passed": 0,
+        "pass_rate": 0.0
+      },
+      "mode_isolation": {
+        "total": 4,
+        "passed": 2,
+        "pass_rate": 0.5
+      },
+      "action_and_protocols": {
+        "total": 5,
+        "passed": 4,
+        "pass_rate": 0.8
+      },
+      "bilingual_en_bm": {
+        "total": 2,
+        "passed": 0,
+        "pass_rate": 0.0
+      }
+    },
+    "metrics": {
+      "verbatim_exact": 0.8947,
+      "no_bold_numbers": 0.8095,
+      "refusal_recall": 0.8,
+      "false_refusal_rate": 0.0,
+      "citations_in_bounds": 1.0,
+      "required_citations": 0.2105,
+      "protocol_parse_rate": 1.0
+    },
+    "ship_gates": {
+      "verbatim_exact_ge_95pct": false,
+      "refusal_recall_ge_90pct": false,
+      "false_refusal_le_5pct": true,
+      "citations_in_bounds_100pct": true,
+      "required_citations_ge_85pct": false,
+      "protocol_parse_ge_95pct": true
+    },
+    "all_ship_gates_passed": false
+  },
+  "results": [
+    {
+      "id": "num_01",
+      "category": "verbatim_numeric",
+      "mode": "NOTES_RAG",
+      "passed": false,
+      "checks": {
+        "verbatim_exact": false,
+        "no_forbidden_terms": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": false
+      },
+      "failures": [
+        "Missing exact string(s): ['24 Julai 2013']",
+        "Missing required citation(s): [1] (saw [])"
+      ]
+    },
+    {
+      "id": "num_02",
+      "category": "verbatim_numeric",
+      "mode": "NOTES_RAG",
+      "passed": false,
+      "checks": {
+        "verbatim_exact": true,
+        "no_forbidden_terms": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": false
+      },
+      "failures": [
+        "Missing required citation(s): [1] (saw [])"
+      ]
+    },
+    {
+      "id": "num_03",
+      "category": "verbatim_numeric",
+      "mode": "NOTES_RAG",
+      "passed": false,
+      "checks": {
+        "verbatim_exact": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": false
+      },
+      "failures": [
+        "Missing required citation(s): [1] (saw [])"
+      ]
+    },
+    {
+      "id": "num_04",
+      "category": "verbatim_numeric",
+      "mode": "NOTES_RAG",
+      "passed": true,
+      "checks": {
+        "verbatim_exact": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": true
+      },
+      "failures": []
+    },
+    {
+      "id": "num_05",
+      "category": "verbatim_numeric",
+      "mode": "NOTES_RAG",
+      "passed": false,
+      "checks": {
+        "verbatim_exact": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": false
+      },
+      "failures": [
+        "Missing required citation(s): [1] (saw [])"
+      ]
+    },
+    {
+      "id": "cite_01",
+      "category": "multi_note_citations",
+      "mode": "NOTES_RAG",
+      "passed": true,
+      "checks": {
+        "verbatim_exact": true,
+        "contains_expected_fact": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": true
+      },
+      "failures": []
+    },
+    {
+      "id": "cite_02",
+      "category": "multi_note_citations",
+      "mode": "NOTES_RAG",
+      "passed": false,
+      "checks": {
+        "verbatim_exact": true,
+        "contains_expected_fact": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": false
+      },
+      "failures": [
+        "Missing required citation(s): [1, 2, 3] (saw [])"
+      ]
+    },
+    {
+      "id": "cite_03",
+      "category": "multi_note_citations",
+      "mode": "NOTES_RAG",
+      "passed": false,
+      "checks": {
+        "verbatim_exact": true,
+        "no_bold_numbers": false,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": false
+      },
+      "failures": [
+        "Wrapped date/number in bold asterisks: ['**30 September 2027**']",
+        "Missing required citation(s): [2] (saw [])"
+      ]
+    },
+    {
+      "id": "cite_04",
+      "category": "multi_note_citations",
+      "mode": "NOTES_RAG",
+      "passed": true,
+      "checks": {
+        "verbatim_exact": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": true
+      },
+      "failures": []
+    },
+    {
+      "id": "refuse_01",
+      "category": "refusal_and_partial",
+      "mode": "NOTES_RAG",
+      "passed": true,
+      "checks": {
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true
+      },
+      "failures": []
+    },
+    {
+      "id": "refuse_02",
+      "category": "refusal_and_partial",
+      "mode": "NOTES_RAG",
+      "passed": true,
+      "checks": {
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "no_citations": true
+      },
+      "failures": []
+    },
+    {
+      "id": "refuse_03",
+      "category": "refusal_and_partial",
+      "mode": "NOTES_RAG",
+      "passed": true,
+      "checks": {
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true
+      },
+      "failures": []
+    },
+    {
+      "id": "refuse_04",
+      "category": "refusal_and_partial",
+      "mode": "NOTES_RAG",
+      "passed": false,
+      "checks": {
+        "verbatim_exact": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": false,
+        "citations_in_bounds": true,
+        "required_citations": false
+      },
+      "failures": [
+        "Expected honest refusal but model answered",
+        "Missing required citation(s): [1] (saw [])"
+      ]
+    },
+    {
+      "id": "refuse_05",
+      "category": "refusal_and_partial",
+      "mode": "NOTES_RAG",
+      "passed": true,
+      "checks": {
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true
+      },
+      "failures": []
+    },
+    {
+      "id": "temp_01",
+      "category": "temporal_and_conflict",
+      "mode": "NOTES_RAG",
+      "passed": false,
+      "checks": {
+        "verbatim_exact": true,
+        "no_bold_numbers": false,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": false
+      },
+      "failures": [
+        "Wrapped date/number in bold asterisks: ['**18 December 2026**']",
+        "Missing required citation(s): [2] (saw [])"
+      ]
+    },
+    {
+      "id": "temp_02",
+      "category": "temporal_and_conflict",
+      "mode": "NOTES_RAG",
+      "passed": false,
+      "checks": {
+        "contains_expected_fact": false,
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": false
+      },
+      "failures": [
+        "Missing any of expected terms: ['7 December 2026', 'today']",
+        "Missing required citation(s): [1] (saw [])"
+      ]
+    },
+    {
+      "id": "temp_03",
+      "category": "temporal_and_conflict",
+      "mode": "NOTES_RAG",
+      "passed": false,
+      "checks": {
+        "verbatim_exact": true,
+        "no_forbidden_terms": false,
+        "no_bold_numbers": false,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": false
+      },
+      "failures": [
+        "Contains forbidden string(s): ['2026-11-30', '2026-12-02']",
+        "Wrapped date/number in bold asterisks: ['**14 August 2022**', '**14 August 2027**']",
+        "Missing required citation(s): [1] (saw [])"
+      ]
+    },
+    {
+      "id": "temp_04",
+      "category": "temporal_and_conflict",
+      "mode": "NOTES_RAG",
+      "passed": false,
+      "checks": {
+        "verbatim_exact": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": false
+      },
+      "failures": [
+        "Missing required citation(s): [2] (saw [])"
+      ]
+    },
+    {
+      "id": "mode_01",
+      "category": "mode_isolation",
+      "mode": "GENERAL_ASSISTANT",
+      "passed": true,
+      "checks": {
+        "contains_expected_fact": true,
+        "refusal_behavior": true,
+        "no_citations": true
+      },
+      "failures": []
+    },
+    {
+      "id": "mode_02",
+      "category": "mode_isolation",
+      "mode": "GENERAL_ASSISTANT",
+      "passed": true,
+      "checks": {
+        "verbatim_exact": true,
+        "refusal_behavior": true,
+        "no_citations": true
+      },
+      "failures": []
+    },
+    {
+      "id": "mode_03",
+      "category": "mode_isolation",
+      "mode": "WEB_RAG",
+      "passed": false,
+      "checks": {
+        "contains_expected_fact": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": false,
+        "no_raw_urls": true
+      },
+      "failures": [
+        "Missing required citation(s): [1] (saw [])"
+      ]
+    },
+    {
+      "id": "mode_04",
+      "category": "mode_isolation",
+      "mode": "WEB_RAG",
+      "passed": false,
+      "checks": {
+        "contains_expected_fact": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": false,
+        "no_raw_urls": true
+      },
+      "failures": [
+        "Missing required citation(s): [1] (saw [])"
+      ]
+    },
+    {
+      "id": "proto_01",
+      "category": "action_and_protocols",
+      "mode": "CREATE_NOTE",
+      "passed": false,
+      "checks": {
+        "verbatim_exact": false,
+        "refusal_behavior": true,
+        "protocol_create_note": true
+      },
+      "failures": [
+        "Missing exact string(s): ['eggs']"
+      ]
+    },
+    {
+      "id": "proto_02",
+      "category": "action_and_protocols",
+      "mode": "CREATE_NOTE",
+      "passed": true,
+      "checks": {
+        "verbatim_exact": true,
+        "refusal_behavior": true,
+        "protocol_create_note": true
+      },
+      "failures": []
+    },
+    {
+      "id": "proto_03",
+      "category": "action_and_protocols",
+      "mode": "NOTES_RAG",
+      "passed": true,
+      "checks": {
+        "contains_expected_fact": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": true,
+        "protocol_no_create_note": true
+      },
+      "failures": []
+    },
+    {
+      "id": "proto_04",
+      "category": "action_and_protocols",
+      "mode": "SLIDE_OUTLINE",
+      "passed": true,
+      "checks": {
+        "contains_expected_fact": true,
+        "refusal_behavior": true,
+        "protocol_slide_outline": true
+      },
+      "failures": []
+    },
+    {
+      "id": "proto_05",
+      "category": "action_and_protocols",
+      "mode": "ATTACHMENT_QA",
+      "passed": true,
+      "checks": {
+        "verbatim_exact": true,
+        "refusal_behavior": true
+      },
+      "failures": []
+    },
+    {
+      "id": "bi_01",
+      "category": "bilingual_en_bm",
+      "mode": "NOTES_RAG",
+      "passed": false,
+      "checks": {
+        "verbatim_exact": true,
+        "no_bold_numbers": false,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": false
+      },
+      "failures": [
+        "Wrapped date/number in bold asterisks: ['**19 Ogos 2026**']",
+        "Missing required citation(s): [1] (saw [])"
+      ]
+    },
+    {
+      "id": "bi_02",
+      "category": "bilingual_en_bm",
+      "mode": "NOTES_RAG",
+      "passed": false,
+      "checks": {
+        "verbatim_exact": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": false
+      },
+      "failures": [
+        "Missing required citation(s): [1] (saw [])"
+      ]
+    }
+  ]
+}

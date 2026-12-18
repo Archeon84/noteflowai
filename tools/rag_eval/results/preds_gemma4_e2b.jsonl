@@ -1,0 +1,29 @@
+{"id": "num_01", "response": "Muhammad Hamizan Hakimi's birthday is 3 May 2008 [1].\nMuhammad Hazmi Hakimi's birthday is 24 Julai 2013 [1].", "latency_ms": 31333.0, "backend": "GPU"}
+{"id": "num_02", "response": "Muhammad Hamza Hakimi's IC number is 180308-08-0483 and his birthday is 8 March 2018.", "latency_ms": 4356.3, "backend": "GPU"}
+{"id": "num_03", "response": "The phone number for Dr. Aina Rahman's Dental Clinic Putrajaya is 03-8890-4412 [1].", "latency_ms": 8187.4, "backend": "GPU"}
+{"id": "num_04", "response": "Invoice ID: INV-2026-00491\nTotal Payable: RM 1,485.50", "latency_ms": 8384.7, "backend": "GPU"}
+{"id": "num_05", "response": "The router PIN is 00481920 [1].", "latency_ms": 4388.4, "backend": "GPU"}
+{"id": "cite_01", "response": "The NoteFlow v2.4 kickoff is scheduled for Friday morning [1]. It requires 3 Android engineers and 1 ML engineer [2].", "latency_ms": 7960.1, "backend": "GPU"}
+{"id": "cite_02", "response": "Here is a summary of your Penang trip details based on the retrieved notes:\n\n*   **Hotel:** Eastern & Oriental Hotel [1]\n*   **Flight Number/Details:** Departure flight MH1142 leaves KLIA at 08:25 AM on 20 December 2026 [2]\n*   **Packing List:** Bring a rain jacket and a Type-C power bank [3]", "latency_ms": 15997.2, "backend": "GPU"}
+{"id": "cite_03", "response": "Your motor takaful policy expires on 30 September 2027.", "latency_ms": 8044.2, "backend": "GPU"}
+{"id": "cite_04", "response": "The app uses SQLCipher AES-256 for local database encryption [1]. It also uses Alibaba GTE INT8 ONNX cross-encoder on top 10 candidates for reranking [2].", "latency_ms": 6918.3, "backend": "GPU"}
+{"id": "refuse_01", "response": "Based on your notes, I don't have information about Alice Tan's passport expiry date.", "latency_ms": 4242.8, "backend": "GPU"}
+{"id": "refuse_02", "response": "Based on your notes, I don't have information about the Wi-Fi password at the Langkawi resort.", "latency_ms": 2195.0, "backend": "GPU"}
+{"id": "refuse_03", "response": "Based on your notes, I don't have information about your daily calorie target.", "latency_ms": 4414.3, "backend": "GPU"}
+{"id": "refuse_04", "response": "Based on the retrieved note, you bought a ThinkPad X1 Carbon for **RM 7,899** [1].\n\nThe serial number is not available in the provided evidence.", "latency_ms": 3818.8, "backend": "GPU"}
+{"id": "refuse_05", "response": "Based on your notes, I don't have information about what grind size setting you use for espresso.", "latency_ms": 3771.5, "backend": "GPU"}
+{"id": "temp_01", "response": "The release deadline was initially set for December 10, 2026 [1]. However, it was moved to December 18, 2026, due to QA sign-off [2].", "latency_ms": 3287.7, "backend": "GPU"}
+{"id": "temp_02", "response": "You need to submit the tax receipt to HR tomorrow before 5:00 PM.", "latency_ms": 3329.0, "backend": "GPU"}
+{"id": "temp_03", "response": "Your passport was issued on August 14, 2022, and it expires on August 14, 2027.", "latency_ms": 3976.8, "backend": "GPU"}
+{"id": "temp_04", "response": "You are currently assigned to **Desk 12** at Level 4, according to the note \"Office Desk\" [1].", "latency_ms": 2940.0, "backend": "GPU"}
+{"id": "mode_01", "response": "*   **Connection-Oriented vs. Connectionless:** TCP establishes a formal connection before data transfer, while UDP sends packets without establishing any prior connection or handshake.\n*   **Reliability and Ordering:** TCP prioritizes reliability by ensuring data arrives completely and in the correct order, often using acknowledgments and retransmissions. UDP offers no guarantees regarding delivery or sequence.\n*   **Overhead and Speed:** TCP has significant overhead due to its control mechanisms (connection setup, acknowledgments), making it slower but more robust for applications like web browsing. UDP has very low overhead, making it faster but less reliable, suitable for applications where speed is prioritized over perfect accuracy (like live streaming).", "latency_ms": 10265.2, "backend": "GPU"}
+{"id": "mode_02", "response": "The capital of Japan is Tokyo.", "latency_ms": 149.6, "backend": "GPU"}
+{"id": "mode_03", "response": "Private Space in Android 15 introduces an extra authentication layer to keep sensitive apps behind this new feature [1].", "latency_ms": 5471.2, "backend": "GPU"}
+{"id": "mode_04", "response": "SQLite FTS5 is a virtual table module that provides full-text search functionality to database applications [1].", "latency_ms": 1654.0, "backend": "GPU"}
+{"id": "proto_01", "response": "CREATE_NOTE\nTITLE: Grocery List\nCATEGORY: Personal\nCONTENT: eggs, oats, and almond milk.", "latency_ms": 5491.5, "backend": "GPU"}
+{"id": "proto_02", "response": "CREATE_NOTE\nTITLE: Q1 OKRs\nCATEGORY: All\nCONTENT: Ship offline 1B RAG model and hit 95% eval pass rate.", "latency_ms": 2267.0, "backend": "GPU"}
+{"id": "proto_03", "response": "[1] Atomic Habits recommends making good habits obvious, attractive, easy, and satisfying.", "latency_ms": 2665.4, "backend": "GPU"}
+{"id": "proto_04", "response": "SLIDE 1: NoteFlow AI Architecture & Offline Capability\n- Runs 100% offline on Android.\n- Utilizes SQLCipher AES-256 for secure storage.\n- Employs FTS5 plus Granite embeddings for retrieval.\n- Features a GTE reranker for a 2-stage RAG process.\n- Leverages LiteRT-LM for efficient on-device inference.", "latency_ms": 6280.6, "backend": "GPU"}
+{"id": "proto_05", "response": "The total bill was RM 73.50, and the receipt was issued by KLINIK MEDIVIRON SHAH ALAM.", "latency_ms": 5087.6, "backend": "GPU"}
+{"id": "bi_01", "response": "Hari Sukan Sekolah Kebangsaan Presint 11 diadakan pada 19 Ogos 2026 bermula jam 8:00 pagi.", "latency_ms": 4727.7, "backend": "GPU"}
+{"id": "bi_02", "response": "Your monthly rent in Bangi is RM 1,650. You need to pay this before the 5th of each month to account Maybank 162106554321.", "latency_ms": 2801.0, "backend": "GPU"}

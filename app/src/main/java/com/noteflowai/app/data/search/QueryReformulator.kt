@@ -6,7 +6,9 @@ package com.noteflowai.app.data.search
  * Uses synonym expansion and query relaxation to cast a wider net when
  * the original query returns low-scoring or few results.
  */
-class QueryReformulator {
+class QueryReformulator(
+    private val learnedAliasesProvider: ((String) -> List<String>)? = null
+) {
 
     data class ReformulationResult(
         val originalQuery: String,
@@ -78,7 +80,7 @@ class QueryReformulator {
     }
 
     /**
-     * Expand a query by adding synonyms for each token.
+     * Expand a query by adding learned personal aliases first, then static synonyms.
      */
     private fun expandWithSynonyms(query: String): String {
         val tokens = query.split("\\s+".toRegex()).filter { it.length >= 2 }
@@ -86,12 +88,15 @@ class QueryReformulator {
 
         for (token in tokens) {
             expandedTokens.add(token)
-            val synonyms = SmartSnippetExtractor.expandSynonyms(token)
-            // Add the most distinct synonym (not already in the query)
-            for (syn in synonyms) {
-                if (syn != token.lowercase(java.util.Locale.ROOT) && syn !in expandedTokens) {
-                    expandedTokens.add(syn)
-                    break  // only add one synonym per token to keep query manageable
+            val lower = token.lowercase(java.util.Locale.ROOT)
+            val learned = learnedAliasesProvider?.invoke(lower).orEmpty()
+            val candidates = learned + SmartSnippetExtractor.expandSynonyms(token)
+            // Add the most distinct alias/synonym (not already in the query)
+            for (syn in candidates) {
+                val cleanSyn = syn.lowercase(java.util.Locale.ROOT)
+                if (cleanSyn != lower && cleanSyn !in expandedTokens) {
+                    expandedTokens.add(cleanSyn)
+                    break  // only add one expansion per token to keep query manageable
                 }
             }
         }

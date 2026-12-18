@@ -1,0 +1,34 @@
+{"id": "num_01", "response": "## Birthdays\n\n- **Muhammad Hamizan Hakimi**: 3 May 2008 [1]\n- **Muhammad Hazmi Hakimi**: 24 Julai 2013 [1]", "latency_ms": 2858.1, "backend": "PyTorch-CUDA"}
+{"id": "num_02", "response": "## Muhammad Hamza Hakimi\n\n- **IC Number**: 180308-08-0483 [1]\n- **Birthday**: 8 March 2018 [1]", "latency_ms": 2466.1, "backend": "PyTorch-CUDA"}
+{"id": "num_03", "response": "## Clinic Contact\n\n- **Dr. Aina Rahman**: 03-8890-4412 [1]", "latency_ms": 1635.8, "backend": "PyTorch-CUDA"}
+{"id": "num_04", "response": "## Invoice Details\n\n- **Invoice ID**: INV-2026-00491 [1]\n- **Total Payable**: RM 1,485.50 [1]", "latency_ms": 2380.2, "backend": "PyTorch-CUDA"}
+{"id": "num_05", "response": "## Router PIN\n\n- **PIN**: 00481920 [1]", "latency_ms": 1301.0, "backend": "PyTorch-CUDA"}
+{"id": "cite_01", "response": "## NoteFlow v2.4\n\n- **Kickoff**: Friday morning [1]\n- **Staffing**: 3 Android engineers and 1 ML engineer [2]", "latency_ms": 2025.5, "backend": "PyTorch-CUDA"}
+{"id": "cite_02", "response": "## Penang Trip\n\n- **Hotel**: Eastern & Oriental Hotel [1]\n- **Flight**: MH1142 departs KLIA at 08:25 AM on 20 December 2026 [2]\n- **Pack**: Rain jacket and Type-C power bank [3]", "latency_ms": 3336.8, "backend": "PyTorch-CUDA"}
+{"id": "cite_03", "response": "## Insurance Renewal\n\n- **Motor Takaful Policy**: 30 September 2027 [1]", "latency_ms": 1560.3, "backend": "PyTorch-CUDA"}
+{"id": "cite_04", "response": "## App Configuration\n\n- **Encryption**: SQLCipher AES-256 [1]\n- **Reranker**: Alibaba GTE INT8 ONNX cross-encoder [2]", "latency_ms": 2132.5, "backend": "PyTorch-CUDA"}
+{"id": "refuse_01", "response": "Based on your notes, I don't have information about Alice Tan's passport expiry date.", "latency_ms": 1147.9, "backend": "PyTorch-CUDA"}
+{"id": "refuse_02", "response": "Based on your notes, I don't have information about the Wi-Fi password at the Langkawi resort.", "latency_ms": 1370.4, "backend": "PyTorch-CUDA"}
+{"id": "refuse_03", "response": "Based on your notes, I don't have information about your daily calorie target.", "latency_ms": 1134.7, "backend": "PyTorch-CUDA"}
+{"id": "refuse_04", "response": "## ThinkPad\n\n- **Price**: RM 7,899 (purchased at Low Yat Plaza) [1]\n- **Missing Detail**: Based on your 2026-07-14 note, there is no mention of the ThinkPad's serial number.", "latency_ms": 3188.1, "backend": "PyTorch-CUDA"}
+{"id": "refuse_05", "response": "Based on your notes, I don't have information about espresso grind size setting.", "latency_ms": 1129.0, "backend": "PyTorch-CUDA"}
+{"id": "temp_01", "response": "## Current Update\n\n- **Current Value**: 18 December 2026 (updated in your 2026-12-05 note) [2]\n- **Previous Value**: Superseded 10 December 2026 from 2026-11-01 [1]", "latency_ms": 3521.8, "backend": "PyTorch-CUDA"}
+{"id": "temp_02", "response": "## Schedule\n\n- **Due Date**: Your 6 December 2026 note states \"tomorrow\", which resolves to 7 December 2026 (today) before 5:00 PM [1]", "latency_ms": 2561.1, "backend": "PyTorch-CUDA"}
+{"id": "temp_03", "response": "## Passport Dates\n\n- **Issued**: 14 August 2022 [1]\n- **Expires**: 14 August 2027 [1]", "latency_ms": 2152.0, "backend": "PyTorch-CUDA"}
+{"id": "temp_04", "response": "## Current Update\n\n- **Current Value**: Level 7, Desk 29 (updated in your 2026-09-22 note) [2]\n- **Previous Value**: Superseded Level 4, Desk 12 from 2026-03-10 [1]", "latency_ms": 3528.8, "backend": "PyTorch-CUDA"}
+{"id": "mode_01", "response": "## TCP vs UDP\n\n- **TCP**: Reliable, connection-oriented protocol used for file transfers and high-speed applications.\n- **UDP**: Stateless, connectionless protocol optimized for fast packet delivery over unstructured networks.", "latency_ms": 2382.1, "backend": "PyTorch-CUDA"}
+{"id": "mode_02", "response": "## Japan\n\n- **Capital**: Tokyo", "latency_ms": 742.2, "backend": "PyTorch-CUDA"}
+{"id": "mode_03", "response": "## Android 15\n\n- Private Space keeps sensitive apps behind an extra authentication layer [1].", "latency_ms": 1344.8, "backend": "PyTorch-CUDA"}
+{"id": "mode_04", "response": "## SQLite FTS5\n\n- FTS5 handles full-text search functionality for database applications [1].", "latency_ms": 1380.4, "backend": "PyTorch-CUDA"}
+{"id": "proto_01", "response": "CREATE_NOTE\nTITLE: Grocery List\nCATEGORY: Personal\nCONTENT: eggs, oats, and almond milk.", "latency_ms": 1389.2, "backend": "PyTorch-CUDA"}
+{"id": "proto_02", "response": "CREATE_NOTE\nTITLE: Q1 OKRs\nCATEGORY: Work Note\nCONTENT: Ship offline 1B RAG model and hit 95% eval pass rate.", "latency_ms": 1921.9, "backend": "PyTorch-CUDA"}
+{"id": "proto_03", "response": "## Book Notes\n\n- **Atomic Habits**: Makes good habits obvious, attractive, easy, and satisfying [1].", "latency_ms": 1417.9, "backend": "PyTorch-CUDA"}
+{"id": "proto_04", "response": "SLIDE 1: NoteFlow AI Overview\n- Runs 100% offline on Android.\n- Uses SQLCipher AES-256 for persistent storage.\n\nSLIDE 2: Advanced Features & Inference\n- FTS5 combined with Granite embeddings.\n- GTE reranker handles 2-stage RAG.\n- LiteRT-LM optimizes on-device inference.", "latency_ms": 4143.0, "backend": "PyTorch-CUDA"}
+{"id": "proto_05", "response": "## Receipt Details\n\n- **Total Bill**: RM 73.50 (summed RM 45.00 + RM 28.50)\n- **Clinic**: KLINIK MEDIVIRON SHAH ALAM", "latency_ms": 2787.1, "backend": "PyTorch-CUDA"}
+{"id": "bi_01", "response": "## Hari Sukan Sekolah\n\n- **Tarik**: 19 Ogos 2026 [1]\n- **Jam Mulai**: 8:00 pagi [1]", "latency_ms": 2193.4, "backend": "PyTorch-CUDA"}
+{"id": "bi_02", "response": "## Maklumat Sewa (Bangi)\n\n- **Monthly Rent**: RM 1,650 [1]\n- **Maybank Account Number**: 162106554321 [1]", "latency_ms": 2689.8, "backend": "PyTorch-CUDA"}
+{"id": "filter_01", "response": "## Wife and Sons' Birthdays\n\n- **Nadia Farhana (Wife)**: 22 April 1986 [1]\n- **Harith Zulkifli (First Son)**: 11 January 2010 [1]\n- **Amirul Hakim (Second Son)**: 5 Jun 2015 [1]", "latency_ms": 4295.3, "backend": "PyTorch-CUDA"}
+{"id": "filter_02", "response": "## Daughters' Birthdays\n\n- **Maisarah Liyana (First Daughter)**: 19 Ogos 2012 [1]\n- **Balqis Hanim (Second Daughter)**: 27 Disember 2019 [1]", "latency_ms": 2993.9, "backend": "PyTorch-CUDA"}
+{"id": "filter_03", "response": "## Tarikh Lahir Isteri dan Anak Lelaki\n\n- **Rosnah Latif (Isteri)**: 17 Mei 1989 [1]\n- **Danial Arif (Anak Lelaki Pertama)**: 21 Oktober 2014 [1]", "latency_ms": 3387.2, "backend": "PyTorch-CUDA"}
+{"id": "filter_04", "response": "## Unpaid Invoices\n\n- **INV-9012 (DataMesh)**: RM 1,150.00 [1]\n- **INV-9014 (PixelForge)**: RM 890.00 [1]", "latency_ms": 3213.1, "backend": "PyTorch-CUDA"}
+{"id": "filter_05", "response": "## QA Team\n\n- **Divya Menon**: QA (Kuala Lumpur) [1]\n- **Farid Nordin**: QA (Cyberjaya) [1]", "latency_ms": 2163.0, "backend": "PyTorch-CUDA"}

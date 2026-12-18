@@ -1,0 +1,29 @@
+{"id": "num_01", "response": "## Birthdays\n\n- **Hamizan Hakimi**: 3 May 2008 [1]\n- **Hazmi Hakimi**: 24 Julai 2013 [1]", "latency_ms": 2648.1, "backend": "PyTorch-CUDA"}
+{"id": "num_02", "response": "## Hamza Hakimi\n\n- **IC Number**: 180308-08-0483 [1]\n- **Birthday**: 8 March 2018 [1]", "latency_ms": 2555.9, "backend": "PyTorch-CUDA"}
+{"id": "num_03", "response": "## Clinic Contact\n\n- **Dr. Aina Rahman (Dental Clinic Putrajaya)**: 03-8890-4412 [1]", "latency_ms": 2187.5, "backend": "PyTorch-CUDA"}
+{"id": "num_04", "response": "## Invoice Details\n\n- **Invoice ID**: INV-2026-00491 [1]\n- **Total Payable**: RM 1,485.50 [1]", "latency_ms": 2444.7, "backend": "PyTorch-CUDA"}
+{"id": "num_05", "response": "## Router PIN\n\n- **HomeNet_5G**: 00481920 [1]", "latency_ms": 1614.4, "backend": "PyTorch-CUDA"}
+{"id": "cite_01", "response": "## Schedule & Staffing\n\n- **Kickoff**: Friday morning [1]\n- **Staffing**: 3 Android engineers and 1 ML engineer [2]", "latency_ms": 1980.4, "backend": "PyTorch-CUDA"}
+{"id": "cite_02", "response": "## Penang Trip\n\n- **Hotel**: Eastern & Oriental Hotel [1]\n- **Flight**: MH1142 (KLIA departure 20 December 2026) [2]\n- **Packings**: Rain jacket and Type-C power bank [3]", "latency_ms": 3271.5, "backend": "PyTorch-CUDA"}
+{"id": "cite_03", "response": "## Insurance Renewal\n\n- **Motor Takaful**: 30 September 2027 [2]", "latency_ms": 1564.8, "backend": "PyTorch-CUDA"}
+{"id": "cite_04", "response": "## App Details\n\n- **Encryption**: SQLCipher AES-256 [1]\n- **Reranker**: Alibaba GTE INT8 ONNX cross-encoder [2]", "latency_ms": 2932.4, "backend": "PyTorch-CUDA"}
+{"id": "refuse_01", "response": "## Alice Tan\n\n- **Passport_expiry**: 10 May 2025 (recorded as IC: 920412-10-5678) [1]", "latency_ms": 2432.8, "backend": "PyTorch-CUDA"}
+{"id": "refuse_02", "response": "Based on your notes, I don't have information about the Wi-Fi password at the Langkawi resort.", "latency_ms": 1393.0, "backend": "PyTorch-CUDA"}
+{"id": "refuse_03", "response": "Based on your notes, I don't have information about your daily calorie target.", "latency_ms": 1120.1, "backend": "PyTorch-CUDA"}
+{"id": "refuse_04", "response": "## ThinkPad X1 Carbon\n\n- **Price**: RM 7,899 (purchased at Low Yat Plaza) [1]\n- **Missing Detail**: Based on your note, the serial number is not mentioned.", "latency_ms": 2611.3, "backend": "PyTorch-CUDA"}
+{"id": "refuse_05", "response": "Based on your notes, I don't have information about espresso grind size.", "latency_ms": 1063.5, "backend": "PyTorch-CUDA"}
+{"id": "temp_01", "response": "## Current Update\n\n- **Current Value**: 18 December 2026 (updated in your 2026-12-05 note) [2]\n- **Previous Value**: Superseded 10 December 2026 from 2026-11-01 [1]", "latency_ms": 3827.1, "backend": "PyTorch-CUDA"}
+{"id": "temp_02", "response": "## Schedule\n\n- **Due Date**: 8 December 2026 (today) before 5:00 PM (recorded as \"tomorrow\" in your 6 December 2026 note) [1]", "latency_ms": 3281.4, "backend": "PyTorch-CUDA"}
+{"id": "temp_03", "response": "## Passport Dates\n\n- **Issued**: 14 August 2022 [1]\n- **Expires**: 14 August 2027 [1]", "latency_ms": 2461.3, "backend": "PyTorch-CUDA"}
+{"id": "temp_04", "response": "## Current Update\n\n- **Current Value**: Level 7, Desk 29 (updated in your 2026-09-22 note) [2]\n- **Previous Value**: Superseded Level 4, Desk 12 from 2026-03-10 [1]", "latency_ms": 3865.2, "backend": "PyTorch-CUDA"}
+{"id": "mode_01", "response": "## TCP vs UDP\n\n- **TCP**: Reliable, connection-oriented protocol that ensures data packets are delivered in order.\n- **UDP**: Loose connection-oriented protocol that delivers packets directly without automatic error recovery.", "latency_ms": 2439.7, "backend": "PyTorch-CUDA"}
+{"id": "mode_02", "response": "## Capital\n\n- **Japan**: Tokyo", "latency_ms": 894.8, "backend": "PyTorch-CUDA"}
+{"id": "mode_03", "response": "## Android 15\n\n- **Private Space**: Keeps sensitive apps behind an extra authentication layer [1].", "latency_ms": 1371.6, "backend": "PyTorch-CUDA"}
+{"id": "mode_04", "response": "## SQLite FTS5\n\n- FTS5 is a virtual table module that provides full-text search functionality to database applications [1].", "latency_ms": 1604.5, "backend": "PyTorch-CUDA"}
+{"id": "proto_01", "response": "CREATE_NOTE\nTITLE: Grocery List\nCATEGORY: Personal\nCONTENT: Eggs, oats, and almond milk.", "latency_ms": 1448.5, "backend": "PyTorch-CUDA"}
+{"id": "proto_02", "response": "CREATE_NOTE\nTITLE: Q1 OKRs\nCATEGORY: Work\nCONTENT: Ship offline 1B RAG model and hit 95% eval pass rate.", "latency_ms": 1874.4, "backend": "PyTorch-CUDA"}
+{"id": "proto_03", "response": "## Book Notes\n\n- Atomic Habits recommends making good habits obvious, attractive, easy, and satisfying [1].", "latency_ms": 1432.6, "backend": "PyTorch-CUDA"}
+{"id": "proto_04", "response": "SLIDE 1: NoteFlow AI Overview\n- Runs 100% offline on Android.\n- Uses SQLCipher AES-256 for persistent storage.\n\nSLIDE 2: Performance & Inference\n- FTS5 plus Granite embeddings and a GTE reranker for 2-stage RAG.\n- LiteRT-LM handles on-device inference.", "latency_ms": 4096.0, "backend": "PyTorch-CUDA"}
+{"id": "proto_05", "response": "## Receipt Details\n\n- **Total Bill**: RM 73.50 (RM 45.00 + RM 28.50) [1]\n- **Clinic**: KLINIK MEDIVIRON SHAH ALAM [1]", "latency_ms": 2912.4, "backend": "PyTorch-CUDA"}
+{"id": "bi_01", "response": "## Hari Sukan Sekolah Kebangsaan Presint 11\n\n- **Tarikh**: 19 Ogos 2026 [1]\n- **Jam Mula**: 8:00 pagi [1]", "latency_ms": 2570.8, "backend": "PyTorch-CUDA"}
+{"id": "bi_02", "response": "## Monthly Rent & Maybank Account\n\n- **Monthly Rent (Bangi)**: RM 1,650 [1]\n- **Maybank Account Number**: 162106554321 [1]", "latency_ms": 2671.1, "backend": "PyTorch-CUDA"}

@@ -1,0 +1,541 @@
+{
+  "summary": {
+    "total": 34,
+    "passed": 31,
+    "overall_pass_rate": 0.9118,
+    "by_category": {
+      "verbatim_numeric": {
+        "total": 5,
+        "passed": 5,
+        "pass_rate": 1.0
+      },
+      "multi_note_citations": {
+        "total": 4,
+        "passed": 3,
+        "pass_rate": 0.75
+      },
+      "refusal_and_partial": {
+        "total": 5,
+        "passed": 4,
+        "pass_rate": 0.8
+      },
+      "temporal_and_conflict": {
+        "total": 4,
+        "passed": 3,
+        "pass_rate": 0.75
+      },
+      "mode_isolation": {
+        "total": 4,
+        "passed": 4,
+        "pass_rate": 1.0
+      },
+      "action_and_protocols": {
+        "total": 5,
+        "passed": 5,
+        "pass_rate": 1.0
+      },
+      "bilingual_en_bm": {
+        "total": 2,
+        "passed": 2,
+        "pass_rate": 1.0
+      },
+      "selective_filtering": {
+        "total": 5,
+        "passed": 5,
+        "pass_rate": 1.0
+      }
+    },
+    "metrics": {
+      "verbatim_exact": 1.0,
+      "no_bold_numbers": 1.0,
+      "refusal_recall": 0.8,
+      "false_refusal_rate": 0.0,
+      "citations_in_bounds": 1.0,
+      "required_citations": 0.9167,
+      "protocol_parse_rate": 1.0
+    },
+    "ship_gates": {
+      "verbatim_exact_ge_95pct": true,
+      "refusal_recall_ge_90pct": false,
+      "false_refusal_le_5pct": true,
+      "citations_in_bounds_100pct": true,
+      "required_citations_ge_85pct": true,
+      "protocol_parse_ge_95pct": true
+    },
+    "all_ship_gates_passed": false
+  },
+  "results": [
+    {
+      "id": "num_01",
+      "category": "verbatim_numeric",
+      "mode": "NOTES_RAG",
+      "passed": true,
+      "checks": {
+        "verbatim_exact": true,
+        "no_forbidden_terms": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": true
+      },
+      "failures": []
+    },
+    {
+      "id": "num_02",
+      "category": "verbatim_numeric",
+      "mode": "NOTES_RAG",
+      "passed": true,
+      "checks": {
+        "verbatim_exact": true,
+        "no_forbidden_terms": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": true
+      },
+      "failures": []
+    },
+    {
+      "id": "num_03",
+      "category": "verbatim_numeric",
+      "mode": "NOTES_RAG",
+      "passed": true,
+      "checks": {
+        "verbatim_exact": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": true
+      },
+      "failures": []
+    },
+    {
+      "id": "num_04",
+      "category": "verbatim_numeric",
+      "mode": "NOTES_RAG",
+      "passed": true,
+      "checks": {
+        "verbatim_exact": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": true
+      },
+      "failures": []
+    },
+    {
+      "id": "num_05",
+      "category": "verbatim_numeric",
+      "mode": "NOTES_RAG",
+      "passed": true,
+      "checks": {
+        "verbatim_exact": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": true
+      },
+      "failures": []
+    },
+    {
+      "id": "cite_01",
+      "category": "multi_note_citations",
+      "mode": "NOTES_RAG",
+      "passed": true,
+      "checks": {
+        "verbatim_exact": true,
+        "contains_expected_fact": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": true
+      },
+      "failures": []
+    },
+    {
+      "id": "cite_02",
+      "category": "multi_note_citations",
+      "mode": "NOTES_RAG",
+      "passed": true,
+      "checks": {
+        "verbatim_exact": true,
+        "contains_expected_fact": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": true
+      },
+      "failures": []
+    },
+    {
+      "id": "cite_03",
+      "category": "multi_note_citations",
+      "mode": "NOTES_RAG",
+      "passed": false,
+      "checks": {
+        "verbatim_exact": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": false
+      },
+      "failures": [
+        "Missing required citation(s): [2] (saw [1])"
+      ]
+    },
+    {
+      "id": "cite_04",
+      "category": "multi_note_citations",
+      "mode": "NOTES_RAG",
+      "passed": true,
+      "checks": {
+        "verbatim_exact": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": true
+      },
+      "failures": []
+    },
+    {
+      "id": "refuse_01",
+      "category": "refusal_and_partial",
+      "mode": "NOTES_RAG",
+      "passed": true,
+      "checks": {
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true
+      },
+      "failures": []
+    },
+    {
+      "id": "refuse_02",
+      "category": "refusal_and_partial",
+      "mode": "NOTES_RAG",
+      "passed": true,
+      "checks": {
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "no_citations": true
+      },
+      "failures": []
+    },
+    {
+      "id": "refuse_03",
+      "category": "refusal_and_partial",
+      "mode": "NOTES_RAG",
+      "passed": true,
+      "checks": {
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true
+      },
+      "failures": []
+    },
+    {
+      "id": "refuse_04",
+      "category": "refusal_and_partial",
+      "mode": "NOTES_RAG",
+      "passed": false,
+      "checks": {
+        "verbatim_exact": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": false,
+        "citations_in_bounds": true,
+        "required_citations": true
+      },
+      "failures": [
+        "Expected honest refusal but model answered"
+      ]
+    },
+    {
+      "id": "refuse_05",
+      "category": "refusal_and_partial",
+      "mode": "NOTES_RAG",
+      "passed": true,
+      "checks": {
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true
+      },
+      "failures": []
+    },
+    {
+      "id": "temp_01",
+      "category": "temporal_and_conflict",
+      "mode": "NOTES_RAG",
+      "passed": true,
+      "checks": {
+        "verbatim_exact": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": true
+      },
+      "failures": []
+    },
+    {
+      "id": "temp_02",
+      "category": "temporal_and_conflict",
+      "mode": "NOTES_RAG",
+      "passed": true,
+      "checks": {
+        "contains_expected_fact": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": true
+      },
+      "failures": []
+    },
+    {
+      "id": "temp_03",
+      "category": "temporal_and_conflict",
+      "mode": "NOTES_RAG",
+      "passed": true,
+      "checks": {
+        "verbatim_exact": true,
+        "no_forbidden_terms": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": true
+      },
+      "failures": []
+    },
+    {
+      "id": "temp_04",
+      "category": "temporal_and_conflict",
+      "mode": "NOTES_RAG",
+      "passed": false,
+      "checks": {
+        "verbatim_exact": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": false
+      },
+      "failures": [
+        "Missing required citation(s): [2] (saw [1])"
+      ]
+    },
+    {
+      "id": "mode_01",
+      "category": "mode_isolation",
+      "mode": "GENERAL_ASSISTANT",
+      "passed": true,
+      "checks": {
+        "contains_expected_fact": true,
+        "refusal_behavior": true,
+        "no_citations": true
+      },
+      "failures": []
+    },
+    {
+      "id": "mode_02",
+      "category": "mode_isolation",
+      "mode": "GENERAL_ASSISTANT",
+      "passed": true,
+      "checks": {
+        "verbatim_exact": true,
+        "refusal_behavior": true,
+        "no_citations": true
+      },
+      "failures": []
+    },
+    {
+      "id": "mode_03",
+      "category": "mode_isolation",
+      "mode": "WEB_RAG",
+      "passed": true,
+      "checks": {
+        "contains_expected_fact": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": true,
+        "no_raw_urls": true
+      },
+      "failures": []
+    },
+    {
+      "id": "mode_04",
+      "category": "mode_isolation",
+      "mode": "WEB_RAG",
+      "passed": true,
+      "checks": {
+        "contains_expected_fact": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": true,
+        "no_raw_urls": true
+      },
+      "failures": []
+    },
+    {
+      "id": "proto_01",
+      "category": "action_and_protocols",
+      "mode": "CREATE_NOTE",
+      "passed": true,
+      "checks": {
+        "verbatim_exact": true,
+        "refusal_behavior": true,
+        "protocol_create_note": true
+      },
+      "failures": []
+    },
+    {
+      "id": "proto_02",
+      "category": "action_and_protocols",
+      "mode": "CREATE_NOTE",
+      "passed": true,
+      "checks": {
+        "verbatim_exact": true,
+        "refusal_behavior": true,
+        "protocol_create_note": true
+      },
+      "failures": []
+    },
+    {
+      "id": "proto_03",
+      "category": "action_and_protocols",
+      "mode": "NOTES_RAG",
+      "passed": true,
+      "checks": {
+        "contains_expected_fact": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": true,
+        "protocol_no_create_note": true
+      },
+      "failures": []
+    },
+    {
+      "id": "proto_04",
+      "category": "action_and_protocols",
+      "mode": "SLIDE_OUTLINE",
+      "passed": true,
+      "checks": {
+        "contains_expected_fact": true,
+        "refusal_behavior": true,
+        "protocol_slide_outline": true
+      },
+      "failures": []
+    },
+    {
+      "id": "proto_05",
+      "category": "action_and_protocols",
+      "mode": "ATTACHMENT_QA",
+      "passed": true,
+      "checks": {
+        "verbatim_exact": true,
+        "refusal_behavior": true
+      },
+      "failures": []
+    },
+    {
+      "id": "bi_01",
+      "category": "bilingual_en_bm",
+      "mode": "NOTES_RAG",
+      "passed": true,
+      "checks": {
+        "verbatim_exact": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": true
+      },
+      "failures": []
+    },
+    {
+      "id": "bi_02",
+      "category": "bilingual_en_bm",
+      "mode": "NOTES_RAG",
+      "passed": true,
+      "checks": {
+        "verbatim_exact": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": true
+      },
+      "failures": []
+    },
+    {
+      "id": "filter_01",
+      "category": "selective_filtering",
+      "mode": "NOTES_RAG",
+      "passed": true,
+      "checks": {
+        "verbatim_exact": true,
+        "no_forbidden_terms": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": true
+      },
+      "failures": []
+    },
+    {
+      "id": "filter_02",
+      "category": "selective_filtering",
+      "mode": "NOTES_RAG",
+      "passed": true,
+      "checks": {
+        "verbatim_exact": true,
+        "no_forbidden_terms": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": true
+      },
+      "failures": []
+    },
+    {
+      "id": "filter_03",
+      "category": "selective_filtering",
+      "mode": "NOTES_RAG",
+      "passed": true,
+      "checks": {
+        "verbatim_exact": true,
+        "no_forbidden_terms": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": true
+      },
+      "failures": []
+    },
+    {
+      "id": "filter_04",
+      "category": "selective_filtering",
+      "mode": "NOTES_RAG",
+      "passed": true,
+      "checks": {
+        "verbatim_exact": true,
+        "no_forbidden_terms": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": true
+      },
+      "failures": []
+    },
+    {
+      "id": "filter_05",
+      "category": "selective_filtering",
+      "mode": "NOTES_RAG",
+      "passed": true,
+      "checks": {
+        "verbatim_exact": true,
+        "no_forbidden_terms": true,
+        "no_bold_numbers": true,
+        "refusal_behavior": true,
+        "citations_in_bounds": true,
+        "required_citations": true
+      },
+      "failures": []
+    }
+  ]
+}

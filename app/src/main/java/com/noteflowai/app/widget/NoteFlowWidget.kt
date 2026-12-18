@@ -20,8 +20,10 @@ class NoteFlowWidget : AppWidgetProvider() {
 
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
-        if (intent.action == AppWidgetManager.ACTION_APPWIDGET_UPDATE ||
-            intent.action == ACTION_NOTES_CHANGED) {
+        val isSystemUpdate = intent.action == AppWidgetManager.ACTION_APPWIDGET_UPDATE
+        val isAuthorizedInternalRefresh = intent.action == ACTION_NOTES_CHANGED &&
+            com.noteflowai.app.security.InternalIntentAuth.isAuthorized(context, intent)
+        if (isSystemUpdate || isAuthorizedInternalRefresh) {
             val mgr = AppWidgetManager.getInstance(context)
             val ids = mgr.getAppWidgetIds(ComponentName(context, NoteFlowWidget::class.java))
             for (id in ids) {
@@ -155,9 +157,12 @@ class NoteFlowWidget : AppWidgetProvider() {
          * Call this after saving or deleting notes.
          */
         fun notifyNotesChanged(context: Context) {
-            val intent = Intent(context, NoteFlowWidget::class.java).apply {
-                action = ACTION_NOTES_CHANGED
-            }
+            val intent = com.noteflowai.app.security.InternalIntentAuth.authorize(
+                context,
+                Intent(context, NoteFlowWidget::class.java).apply {
+                    action = ACTION_NOTES_CHANGED
+                }
+            )
             context.sendBroadcast(intent)
         }
     }

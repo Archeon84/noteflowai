@@ -32,6 +32,10 @@ replay_pid*.log
 # Graphify output artifacts (generated knowledge-graph cache/reports)
 **/graphify-out/
 tools/onnx_models/
+tools/rag_eval/.models/
+tools/rag_finetune/outputs*/
+tools/rag_finetune/data*/
+*.litertlm
 .superpowers/
 
 # IDE / tooling caches and machine-specific local settings

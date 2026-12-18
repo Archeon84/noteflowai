@@ -94,4 +94,8 @@ class RawCaptureRepository(context: Context) {
     suspend fun deleteBySourceId(sourceId: String) = withContext(Dispatchers.IO) {
         dao.deleteBySourceId(sourceId)
     }
+
+    suspend fun clearAll() = withContext(Dispatchers.IO) {
+        dao.clearAll()
+    }
 }

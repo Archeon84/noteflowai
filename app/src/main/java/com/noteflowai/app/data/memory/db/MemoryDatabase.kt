@@ -588,7 +588,9 @@ abstract class MemoryDatabase : RoomDatabase() {
                     EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
                 )
             } catch (e: Exception) {
-                if (!com.noteflowai.app.security.AppSignatureVerifier.isTestEnvironment()) {
+                if (!com.noteflowai.app.BuildConfig.DEBUG ||
+                    !com.noteflowai.app.security.AppSignatureVerifier.isTestEnvironment()
+                ) {
                     throw IllegalStateException(
                         "Android KeyStore unavailable; refusing insecure plaintext storage fallback",
                         e

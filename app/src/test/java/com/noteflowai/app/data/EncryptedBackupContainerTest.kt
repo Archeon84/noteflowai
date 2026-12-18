@@ -25,9 +25,9 @@ class EncryptedBackupContainerTest {
         val ciphertextWithHeader = encryptedOut.toByteArray()
         assertTrue("Ciphertext must be larger than payload + header", ciphertextWithHeader.size > testPayload.size + 35)
 
-        // Verify magic header "NFENC01"
+        // Verify v2 AAD-authenticated magic header "NFENC02"
         val magic = String(ciphertextWithHeader.copyOfRange(0, 7), Charsets.US_ASCII)
-        assertEquals("NFENC01", magic)
+        assertEquals("NFENC02", magic)
 
         val decryptedOut = ByteArrayOutputStream()
         BackupManager.decryptContainer(

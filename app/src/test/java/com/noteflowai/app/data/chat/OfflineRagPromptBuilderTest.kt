@@ -72,6 +72,8 @@ class OfflineRagPromptBuilderTest {
     fun `getOfflineFormattingAndGroundingDirectives contains headings, bullets, and refusal`() {
         val directives = OfflineRagPromptBuilder.getOfflineFormattingAndGroundingDirectives()
         assertTrue(directives.contains("1. FACTUAL GROUNDING:"))
+        assertTrue(directives.contains("Include ONLY the specific people, roles, or items asked for"))
+        assertTrue(directives.contains("more recent 'Modified' or 'Created' date"))
         assertTrue(directives.contains("2. HONEST REFUSAL:"))
         assertTrue(directives.contains("3. STRUCTURED HEADINGS:"))
         assertTrue(directives.contains("4. BULLET POINTS:"))
@@ -79,6 +81,16 @@ class OfflineRagPromptBuilderTest {
         assertTrue(directives.contains("6. CONCISE & READABLE:"))
         assertTrue(directives.contains("7. CITATIONS:"))
         assertTrue(directives.contains("8. EXACT NUMBERS & DATES FIDELITY:"))
+    }
+
+    @Test
+    fun `getCompactOfflineFormattingAndGroundingDirectives is compact and preserves core RAG rules`() {
+        val compact = OfflineRagPromptBuilder.getCompactOfflineFormattingAndGroundingDirectives()
+        assertTrue("Compact directives should be under 750 chars, was ${compact.length}", compact.length < 750)
+        assertTrue(compact.contains("Include ONLY the specific people, roles, or items asked for"))
+        assertTrue(compact.contains("Based on your notes, I don't have information"))
+        assertTrue(compact.contains("[N]"))
+        assertTrue(compact.contains("verbatim"))
     }
 
     @Test
@@ -288,5 +300,84 @@ class OfflineRagPromptBuilderTest {
         assertTrue(sanitized.contains("920412-10-5678"))
         assertTrue(sanitized.contains("12 April 1992"))
         assertFalse(sanitized.contains("19992"))
+    }
+
+    @Test
+    fun `buildLocalConversationPayload separates systemInstruction, history, and latest user prompt without template tags`() {
+        val turns = listOf(
+            OfflineRagPromptBuilder.LocalChatTurn(isModel = false, content = "Hi there"),
+            OfflineRagPromptBuilder.LocalChatTurn(isModel = true, content = "Hello! How can I help?"),
+            OfflineRagPromptBuilder.LocalChatTurn(isModel = false, content = "When is Hamizan's birthday?")
+        )
+
+        val payload = OfflineRagPromptBuilder.buildLocalConversationPayload(
+            systemContent = "You are NoteFlow AI.",
+            recentTurns = turns
+        )
+
+        assertEquals("You are NoteFlow AI.", payload.systemInstruction)
+        assertEquals(2, payload.history.size)
+        assertEquals("Hi there", payload.history[0].content)
+        assertFalse(payload.history[0].isModel)
+        assertEquals("Hello! How can I help?", payload.history[1].content)
+        assertTrue(payload.history[1].isModel)
+        assertEquals("When is Hamizan's birthday?", payload.prompt)
+        assertFalse(payload.prompt.contains("<start_of_turn>"))
+        assertFalse(payload.systemInstruction.orEmpty().contains("<start_of_turn>"))
+    }
+
+    @Test
+    fun `clampConversationPayload drops oldest history first then trims middle of systemInstruction`() {
+        val payload = OfflineRagPromptBuilder.LocalConversationPayload(
+            systemInstruction = "HEAD_RULES: " + "X".repeat(800) + " TAIL_RULES",
+            history = listOf(
+                OfflineRagPromptBuilder.LocalChatTurn(isModel = false, content = "old_user_" + "a".repeat(200)),
+                OfflineRagPromptBuilder.LocalChatTurn(isModel = true, content = "old_model_" + "b".repeat(200))
+            ),
+            prompt = "What is the budget?"
+        )
+
+        val clamped = OfflineRagPromptBuilder.clampConversationPayload(payload, maxChars = 400)
+
+        assertTrue("Expected oldest history dropped", clamped.history.isEmpty())
+        assertEquals("What is the budget?", clamped.prompt)
+        assertTrue("Expected system head preserved", clamped.systemInstruction.orEmpty().startsWith("HEAD_RULES"))
+        assertTrue("Expected system tail preserved", clamped.systemInstruction.orEmpty().endsWith("TAIL_RULES"))
+        assertTrue("Expected total chars near budget, got ${clamped.totalChars}", clamped.totalChars <= 460)
+    }
+
+    @Test
+    fun `buildLocalConversationPayload drops prior refusal pairs without leaving dangling assistant turns`() {
+        val turns = listOf(
+            OfflineRagPromptBuilder.LocalChatTurn(isModel = false, content = "What is ADHD?"),
+            OfflineRagPromptBuilder.LocalChatTurn(isModel = true, content = "ADHD affects attention regulation [1]."),
+            OfflineRagPromptBuilder.LocalChatTurn(isModel = false, content = "What about smoking?"),
+            OfflineRagPromptBuilder.LocalChatTurn(isModel = true, content = "Based on your notes, I don't have information about smoking."),
+            OfflineRagPromptBuilder.LocalChatTurn(isModel = false, content = "Does smoking harm health?")
+        )
+
+        val payload = OfflineRagPromptBuilder.buildLocalConversationPayload(
+            systemContent = "=== RETRIEVED NOTE EVIDENCE ===\nSmoking causes lung disease.",
+            recentTurns = turns,
+            dropPriorRefusals = true
+        )
+
+        assertEquals(2, payload.history.size)
+        assertEquals("What is ADHD?", payload.history[0].content)
+        assertFalse(payload.history[0].isModel)
+        assertTrue(payload.history[1].isModel)
+        assertEquals("Does smoking harm health?", payload.prompt)
+
+        val clampedLeadingAssistant = OfflineRagPromptBuilder.clampConversationPayload(
+            OfflineRagPromptBuilder.LocalConversationPayload(
+                systemInstruction = "SYS",
+                history = listOf(
+                    OfflineRagPromptBuilder.LocalChatTurn(isModel = true, content = "Dangling assistant turn")
+                ),
+                prompt = "Question?"
+            ),
+            maxChars = 500
+        )
+        assertTrue("Leading assistant turn without preceding user turn must be dropped", clampedLeadingAssistant.history.isEmpty())
     }
 }

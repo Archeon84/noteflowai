@@ -97,21 +97,26 @@ class GroundedChatPipeline(
      * @param retrievalResults The retrieval results for this turn
      * @param callModel Function that calls the LLM and returns the raw JSON response.
      *                  Called with optional retry prompt on retry attempts.
+     * @param reRetrieveForUnsupportedClaims Optional Tier 1 self-correction hook: when
+     *                  Attempt 1 fails claim validation, fetches targeted evidence for
+     *                  the unsupported claims and merges unique hits into Attempt 2.
      * @return The final pipeline result (Complete or Refuse)
      */
     suspend fun runWithRetry(
         retrievalResults: List<RetrievalResult>,
+        reRetrieveForUnsupportedClaims: (suspend (unsupportedClaims: List<String>, currentResults: List<RetrievalResult>) -> List<RetrievalResult>)? = null,
         callModel: suspend (String?) -> String
     ): Result {
         var attempt = 0
         var retryPrompt: String? = null
+        var activeResults = retrievalResults
 
         do {
             attempt++
             val responseJson = callModel(retryPrompt)
             retryPrompt = null
 
-            val result = run(retrievalResults, responseJson, attempt)
+            val result = run(activeResults, responseJson, attempt)
             when (result) {
                 is Result.Refuse -> return result
                 is Result.Complete -> {
@@ -127,6 +132,22 @@ class GroundedChatPipeline(
                 }
                 is Result.Retry -> {
                     if (attempt < 2) {
+                        val unsupportedTexts = result.validatedResponse.validatedClaims
+                            .filter { !it.isValid }
+                            .map { it.claim.text }
+                            .filter { it.isNotBlank() }
+                        if (reRetrieveForUnsupportedClaims != null && unsupportedTexts.isNotEmpty()) {
+                            val extra = runCatching {
+                                reRetrieveForUnsupportedClaims(unsupportedTexts, activeResults)
+                            }.getOrDefault(emptyList())
+                            if (extra.isNotEmpty()) {
+                                val existingIds = activeResults.map { it.sourceSegmentId }.toSet()
+                                val novel = extra.filter { it.sourceSegmentId !in existingIds }
+                                if (novel.isNotEmpty()) {
+                                    activeResults = activeResults + novel
+                                }
+                            }
+                        }
                         retryPrompt = result.retryPrompt
                     } else {
                         // Max attempts exhausted, return UNVERIFIED

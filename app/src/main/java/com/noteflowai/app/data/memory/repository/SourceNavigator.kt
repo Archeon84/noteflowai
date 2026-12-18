@@ -126,10 +126,17 @@ class SourceNavigator(private val context: Context) {
      */
     fun openExternalUrl(url: String) {
         try {
-            val uri = Uri.parse(url.trim())
+            val trimmed = url.trim()
+            if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() || it.isISOControl() }) {
+                Log.w(TAG, "Rejected malformed external URL")
+                return
+            }
+            val uri = Uri.parse(trimmed)
             val scheme = uri.scheme?.lowercase()
-            if (scheme !in setOf("http", "https") || uri.host.isNullOrBlank()) {
-                Log.w(TAG, "Rejected unsafe external URL scheme: ${url.take(40)}")
+            val host = uri.host?.lowercase()
+            val isLoopback = host == "localhost" || host == "127.0.0.1"
+            if (host.isNullOrBlank() || (scheme != "https" && !(scheme == "http" && isLoopback))) {
+                Log.w(TAG, "Rejected unsafe external URL scheme/host: ${trimmed.take(40)}")
                 return
             }
             val intent = Intent(Intent.ACTION_VIEW, uri)

@@ -32,6 +32,7 @@ object HtmlExporter {
             appendLine("<head>")
             appendLine("<meta charset=\"UTF-8\">")
             appendLine("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">")
+            appendLine("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src https: data:;\">")
             appendLine("<title>$titleStr</title>")
             appendLine("<style>")
             appendLine(CSS)
@@ -171,12 +172,16 @@ object HtmlExporter {
                 continue
             }
 
-            // Image
+            // Image (allowlist safe https:// or raster data:image/*;base64, URIs only)
             val imgMatch = Regex("^!\\[([^]]*)]\\(([^)]+)\\)").find(trimmed)
             if (imgMatch != null) {
                 val alt = imgMatch.groupValues[1]
-                val src = imgMatch.groupValues[2]
-                sb.appendLine("<img src=\"${escapeHtml(src)}\" alt=\"${escapeHtml(alt)}\" class=\"image\">")
+                val src = imgMatch.groupValues[2].trim()
+                if (isSafeImageSrc(src)) {
+                    sb.appendLine("<img src=\"${escapeHtml(src)}\" alt=\"${escapeHtml(alt)}\" class=\"image\">")
+                } else {
+                    sb.appendLine("<p>[Image: ${escapeHtml(alt.ifBlank { "blocked unsafe URI" })}]</p>")
+                }
                 i++
                 continue
             }
@@ -237,6 +242,17 @@ object HtmlExporter {
         }
         appendLine("</tbody>")
         appendLine("</table>")
+    }
+
+    internal fun isSafeImageSrc(src: String): Boolean {
+        if (src.isBlank() || src.any { it.isWhitespace() || it.isISOControl() }) return false
+        val lower = src.lowercase(Locale.ROOT)
+        if (lower.startsWith("https://")) return true
+        return lower.startsWith("data:image/png;base64,") ||
+            lower.startsWith("data:image/jpeg;base64,") ||
+            lower.startsWith("data:image/jpg;base64,") ||
+            lower.startsWith("data:image/webp;base64,") ||
+            lower.startsWith("data:image/gif;base64,")
     }
 
     private fun escapeHtml(text: String): String {

@@ -241,13 +241,13 @@ class AiChatRepository {
             if (toolCallsList.isNotEmpty()) {
                 emit("__TOOL_CALLS__:${gson.toJson(toolCallsList)}")
             }
+        }
 
-            // Truncated stream: content was emitted but the server never closed
-            // it cleanly. Say so inline — downstream (grounding/parse) treats
-            // this as incomplete rather than authoritative.
-            if (emittedContent && !sawTerminal) {
-                emit("\n[TRUNCATED: the response stream ended before completion — this answer may be incomplete]")
-            }
+        // Truncated stream: content was emitted but the server never closed
+        // it cleanly. Say so inline — downstream (grounding/parse) treats
+        // this as incomplete rather than authoritative.
+        if (emittedContent && !sawTerminal) {
+            emit("\n[TRUNCATED: the response stream ended before completion — this answer may be incomplete]")
         }
     }.flowOn(Dispatchers.IO).buffer(capacity = 512, onBufferOverflow = BufferOverflow.SUSPEND)
 

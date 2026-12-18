@@ -451,7 +451,13 @@ fun ScanScreen(viewModel: MainViewModel) {
                         Button(
                             onClick = {
                                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                                val clip = android.content.ClipData.newPlainText("OCR Text", extractedText)
+                                val clip = android.content.ClipData.newPlainText("OCR Text", extractedText).apply {
+                                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                                        description.extras = android.os.PersistableBundle().apply {
+                                            putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
+                                        }
+                                    }
+                                }
                                 clipboard.setPrimaryClip(clip)
                                 scope.launch { scanSnackbarHost.showSnackbar(resources.getString(R.string.scan_copied_toast)) }
                             },

@@ -193,9 +193,9 @@ class ChangeAnalysisService(
         if (responseText.isNullOrBlank() && hasLocalModel && liteRtInferenceManager != null) {
             try {
                 Log.i(TAG, "Running change analysis via local LiteRT-LM...")
-                val localPrompt = "<start_of_turn>user\n$systemPrompt\n\n$userMessage<end_of_turn>\n<start_of_turn>model\n"
                 val localResult = liteRtInferenceManager.generate(
-                    prompt = localPrompt,
+                    prompt = userMessage,
+                    systemInstruction = systemPrompt.takeIf { it.isNotBlank() },
                     maxTokens = 1024,
                     temperature = 0.1f
                 )

@@ -64,7 +64,10 @@ object NoteIndexPersistence {
         if (!file.exists()) return null
 
         return try {
-            val snapshot: Snapshot? = gson.fromJson(file.readText(), Snapshot::class.java)
+            val snapshot: Snapshot? = gson.fromJson(
+                com.noteflowai.app.security.EncryptedFileStore.readText(file),
+                Snapshot::class.java
+            )
             if (snapshot == null) {
                 Log.w(TAG, "Corrupted index file — ignoring")
                 null
@@ -84,7 +87,7 @@ object NoteIndexPersistence {
      */
     fun persist(context: Context, snapshot: Snapshot) {
         val file = getIndexFile(context)
-        if (com.noteflowai.app.data.AtomicJsonFile.write(file, gson.toJson(snapshot))) {
+        if (com.noteflowai.app.security.EncryptedFileStore.writeText(file, gson.toJson(snapshot))) {
             Log.i(TAG, "Persisted index: ${snapshot.totalDocs} docs, ${file.length()} bytes")
         }
     }

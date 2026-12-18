@@ -170,10 +170,34 @@ open class SmartSnippetExtractor {
         val best = scored.maxByOrNull { it.third } ?: scored.first()
 
         val contextCount = if (isListQuery) 3 else CONTEXT_SENTENCES
-        val startIdx = (best.first - contextCount).coerceAtLeast(0)
-        val endIdx = (best.first + contextCount).coerceAtMost(sentences.lastIndex)
+        var startIdx = (best.first - contextCount).coerceAtLeast(0)
+        var endIdx = (best.first + contextCount).coerceAtMost(sentences.lastIndex)
 
-        val snippet = (startIdx..endIdx).joinToString("\n") { sentences[it].trim() }
+        fun joinRange(s: Int, e: Int): String =
+            (s..e).joinToString("\n") { sentences[it].trim() }
+
+        // Expand outward within effectiveMaxLen so an answer immediately following a
+        // matched heading or question sentence is not starved by CONTEXT_SENTENCES = 1.
+        var expanded = true
+        while (expanded) {
+            expanded = false
+            if (endIdx < sentences.lastIndex) {
+                val candidate = joinRange(startIdx, endIdx + 1)
+                if (candidate.length <= effectiveMaxLen) {
+                    endIdx++
+                    expanded = true
+                }
+            }
+            if (startIdx > 0) {
+                val candidate = joinRange(startIdx - 1, endIdx)
+                if (candidate.length <= effectiveMaxLen) {
+                    startIdx--
+                    expanded = true
+                }
+            }
+        }
+
+        val snippet = joinRange(startIdx, endIdx)
 
         val truncated = truncateSafely(snippet, effectiveMaxLen)
 

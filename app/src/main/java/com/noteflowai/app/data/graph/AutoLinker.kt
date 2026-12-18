@@ -86,122 +86,382 @@ class AutoLinker(
         notes: List<NoteFile>,
         noteEntityIds: Map<String, Set<String>> = emptyMap()
     ): NoteGraph {
-        if (notes.size < 2) return NoteGraph()
+        val n = notes.size
+        if (n < 2) return NoteGraph()
 
         val start = System.currentTimeMillis()
         val connections = mutableListOf<NoteConnection>()
 
-        // ── Precompute once (avoid O(N^2) rebuilds) ─────────────────
-        // BM25: build a single index, then per-note search for similar candidates.
+        // ── Precompute once (avoid O(N^2) rebuilds & regex compilation) ──
         val localIndex = NoteSearchIndex()
         localIndex.rebuildIndex(notes)
-        val bm25Candidates = notes.associate { note ->
-            val scores = localIndex.search(note.content.take(500), maxResults = BM25_CANDIDATES_PER_NOTE)
+        val bm25Candidates: Array<Map<String, Float>> = Array(n) { idx ->
+            val note = notes[idx]
+            localIndex.search(note.content.take(500), maxResults = BM25_CANDIDATES_PER_NOTE)
                 .filter { it.fileName != note.fileName }
                 .associate { it.fileName to it.score }
-            note.fileName to scores
         }
 
-        // Content token sets: precomputed once so the per-pair overlap check in the
-        // inner loop never re-tokenizes (avoid O(N^2) tokenization).
-        val noteContentTokens: Map<String, Set<String>> = notes.associate {
-            it.fileName to searchIndex.tokenize(it.content).toSet()
+        // Content token sets: precomputed once for the BM25 shared-token check
+        // (checked only for the <=20 BM25 candidates per note, not all N^2 pairs).
+        val noteContentTokens: Array<Set<String>> = Array(n) { idx ->
+            searchIndex.tokenize(notes[idx].content).toSet()
         }
 
-        // Embeddings: read vectors once into a lookup.
-        val vectors = if (embeddingIndex != null) {
-            notes.associate { it.fileName to embeddingIndex.getEmbedding(it.fileName) }
-        } else emptyMap()
+        // Precompute lowercased note bodies and maximal ASCII [a-z0-9]+ token sets
+        // for O(1) inverted-index filtering of cross-reference checks.
+        val lowerContents = Array(n) { idx -> notes[idx].content.lowercase() }
+        val alnumTokenSets = Array(n) { idx -> extractAlnumTokens(lowerContents[idx]) }
 
-        // Concepts: precompute each note's set of concept canonical forms.
-        val noteConceptSets: Map<String, Set<String>> =
-            if (conceptGraphRepository != null) {
-                val allConcepts = conceptGraphRepository.getAllConcepts()
-                notes.associate { note ->
-                    val concepts = allConcepts
-                        .filter { note.fileName in it.sampleNotes }
-                        .map { it.canonicalForm }
-                        .toSet()
-                    note.fileName to concepts
+        // Document frequency of alnum tokens across notes so each cross-ref candidate
+        // registers under its rarest token (skipping candidates with df == 0).
+        val tokenDf = HashMap<String, Int>(alnumTokenSets.sumOf { it.size }.coerceAtLeast(16))
+        for (tokens in alnumTokenSets) {
+            for (tok in tokens) {
+                tokenDf[tok] = (tokenDf[tok] ?: 0) + 1
+            }
+        }
+
+        val crossRefCandidatesByNote = Array(n) { idx -> buildCrossRefCandidates(notes[idx]) }
+        val crossRefAnchorIndex = HashMap<String, MutableList<Int>>()
+        val crossRefNoAnchorNotes = mutableListOf<Int>()
+        for (j in 0 until n) {
+            var registeredNoAnchor = false
+            val seenAnchors = HashSet<String>(4)
+            for (cand in crossRefCandidatesByNote[j]) {
+                val anchor = cand.rarestAnchor(tokenDf)
+                if (anchor == null) {
+                    if (!registeredNoAnchor) {
+                        crossRefNoAnchorNotes.add(j)
+                        registeredNoAnchor = true
+                    }
+                } else if (anchor.isNotEmpty()) {
+                    // Only register if the token actually appears in at least one note.
+                    if ((tokenDf[anchor] ?: 0) > 0 && seenAnchors.add(anchor)) {
+                        crossRefAnchorIndex.getOrPut(anchor) { mutableListOf() }.add(j)
+                    }
                 }
-            } else emptyMap()
+            }
+        }
 
-        for (i in notes.indices) {
+        // Precompute tag sets and tag inverted index.
+        val noteTagSets: Array<Set<String>> = Array(n) { idx ->
+            val tags = notes[idx].tags
+            if (tags.isEmpty()) emptySet() else HashSet(tags)
+        }
+        val tagIndex = HashMap<String, MutableList<Int>>()
+        for (j in 0 until n) {
+            for (tag in noteTagSets[j]) {
+                tagIndex.getOrPut(tag) { mutableListOf() }.add(j)
+            }
+        }
+
+        // Embeddings: precompute vectors and inverse L2 norms once (avoid 2N^2 norm squares + sqrts).
+        val vectors: Array<FloatArray?> = if (embeddingIndex != null) {
+            Array(n) { idx -> embeddingIndex.getEmbedding(notes[idx].fileName) }
+        } else {
+            arrayOfNulls(n)
+        }
+        val vectorNorms = FloatArray(n)
+        for (idx in 0 until n) {
+            val v = vectors[idx]
+            if (v != null && v.isNotEmpty()) {
+                var normSq = 0f
+                for (k in v.indices) {
+                    normSq += v[k] * v[k]
+                }
+                vectorNorms[idx] = sqrt(normSq)
+            }
+        }
+
+        // Concepts: build note -> concept set in one pass over allConcepts (O(sum |sampleNotes|)).
+        val noteConceptSets: Array<Set<String>> = if (conceptGraphRepository != null) {
+            val byFile = HashMap<String, MutableSet<String>>(n * 2)
+            for (concept in conceptGraphRepository.getAllConcepts()) {
+                for (sampleNote in concept.sampleNotes) {
+                    byFile.getOrPut(sampleNote) { HashSet() }.add(concept.canonicalForm)
+                }
+            }
+            Array(n) { idx -> byFile[notes[idx].fileName] ?: emptySet() }
+        } else {
+            Array(n) { emptySet() }
+        }
+
+        val noteEntitySets: Array<Set<String>> = Array(n) { idx ->
+            noteEntityIds[notes[idx].fileName] ?: emptySet()
+        }
+
+        // Map fileName -> indices for BM25 candidate lookup without scanning all N notes.
+        val indicesByFileName = HashMap<String, MutableList<Int>>(n * 2)
+        for (idx in 0 until n) {
+            indicesByFileName.getOrPut(notes[idx].fileName) { mutableListOf() }.add(idx)
+        }
+
+        // Precompute symmetric embedding similarity pairs (only those >= MIN_COSINE_SIMILARITY)
+        // in upper triangle so each dot product is computed once instead of twice.
+        val embeddingMatches: Array<HashMap<Int, Float>?> = arrayOfNulls(n)
+        if (embeddingIndex != null) {
+            for (i in 0 until n) {
+                val vecA = vectors[i] ?: continue
+                val normA = vectorNorms[i]
+                if (normA <= 0f) continue
+                for (j in i + 1 until n) {
+                    val vecB = vectors[j] ?: continue
+                    val normB = vectorNorms[j]
+                    if (normB <= 0f || vecA.size != vecB.size) continue
+                    val cosine = dotProduct(vecA, vecB) / (normA * normB)
+                    if (cosine >= EmbeddingIndex.MIN_COSINE_SIMILARITY) {
+                        val clamped = cosine.coerceIn(0f, 0.8f)
+                        var mapI = embeddingMatches[i]
+                        if (mapI == null) {
+                            mapI = HashMap()
+                            embeddingMatches[i] = mapI
+                        }
+                        mapI[j] = clamped
+                        var mapJ = embeddingMatches[j]
+                        if (mapJ == null) {
+                            mapJ = HashMap()
+                            embeddingMatches[j] = mapJ
+                        }
+                        mapJ[i] = clamped
+                    }
+                }
+            }
+        }
+
+        // Concept & entity inverted indices for sparse candidate discovery.
+        val conceptIndex = HashMap<String, MutableList<Int>>()
+        for (j in 0 until n) {
+            for (c in noteConceptSets[j]) {
+                conceptIndex.getOrPut(c) { mutableListOf() }.add(j)
+            }
+        }
+        val entityIndex = HashMap<String, MutableList<Int>>()
+        for (j in 0 until n) {
+            for (e in noteEntitySets[j]) {
+                entityIndex.getOrPut(e) { mutableListOf() }.add(j)
+            }
+        }
+
+        // Reusable scratch arrays per outer iteration to avoid per-pair allocations.
+        val tagCounts = IntArray(n)
+        val conceptCounts = IntArray(n)
+        val entityCounts = IntArray(n)
+        val bm25CandidateScores = FloatArray(n)
+        val candidateStamp = IntArray(n)
+        val crossRefCandidateStamp = IntArray(n)
+        var stamp = 0
+        var crossStamp = 0
+        val activeCandidates = IntArray(n)
+        val crossRefTargets = IntArray(n)
+        val signalNames = ArrayList<String>(8)
+        val signalValues = FloatArray(8)
+
+        for (i in 0 until n) {
             val noteA = notes[i]
-            val noteConnections = mutableListOf<NoteConnection>()
+            val textLowerA = lowerContents[i]
+            stamp++
+            var activeCount = 0
 
-            for (j in notes.indices) {
-                if (i == j) continue
+            fun markCandidate(j: Int) {
+                if (j != i && candidateStamp[j] != stamp) {
+                    candidateStamp[j] = stamp
+                    tagCounts[j] = 0
+                    conceptCounts[j] = 0
+                    entityCounts[j] = 0
+                    bm25CandidateScores[j] = 0f
+                    activeCandidates[activeCount++] = j
+                }
+            }
+
+            // 1. Gather cross-reference candidate targets via rarest-anchor inverted index
+            crossStamp++
+            var crossCount = 0
+            for (tok in alnumTokenSets[i]) {
+                val list = crossRefAnchorIndex[tok] ?: continue
+                for (k in list.indices) {
+                    val j = list[k]
+                    if (j != i && crossRefCandidateStamp[j] != crossStamp) {
+                        crossRefCandidateStamp[j] = crossStamp
+                        crossRefTargets[crossCount++] = j
+                        markCandidate(j)
+                    }
+                }
+            }
+            for (k in crossRefNoAnchorNotes.indices) {
+                val j = crossRefNoAnchorNotes[k]
+                if (j != i && crossRefCandidateStamp[j] != crossStamp) {
+                    crossRefCandidateStamp[j] = crossStamp
+                    crossRefTargets[crossCount++] = j
+                    markCandidate(j)
+                }
+            }
+
+            // 2. Shared tags via inverted index
+            for (tag in noteTagSets[i]) {
+                val list = tagIndex[tag] ?: continue
+                for (k in list.indices) {
+                    val j = list[k]
+                    if (j != i) {
+                        markCandidate(j)
+                        tagCounts[j]++
+                    }
+                }
+            }
+
+            // 3. BM25 candidates (at most BM25_CANDIDATES_PER_NOTE entries)
+            val bm25ForA = bm25Candidates[i]
+            if (bm25ForA.isNotEmpty()) {
+                for ((targetName, score) in bm25ForA) {
+                    if (score <= 0f) continue
+                    val targetIndices = indicesByFileName[targetName] ?: continue
+                    for (k in targetIndices.indices) {
+                        val j = targetIndices[k]
+                        if (j != i) {
+                            markCandidate(j)
+                            bm25CandidateScores[j] = score
+                        }
+                    }
+                }
+            }
+
+            // 4. Embedding candidates
+            val embMapA = embeddingMatches[i]
+            if (embMapA != null) {
+                for ((j, _) in embMapA) {
+                    markCandidate(j)
+                }
+            }
+
+            // 5. Shared concepts via inverted index
+            for (c in noteConceptSets[i]) {
+                val list = conceptIndex[c] ?: continue
+                for (k in list.indices) {
+                    val j = list[k]
+                    if (j != i) {
+                        markCandidate(j)
+                        conceptCounts[j]++
+                    }
+                }
+            }
+
+            // 6. Shared entities via inverted index
+            for (e in noteEntitySets[i]) {
+                val list = entityIndex[e] ?: continue
+                for (k in list.indices) {
+                    val j = list[k]
+                    if (j != i) {
+                        markCandidate(j)
+                        entityCounts[j]++
+                    }
+                }
+            }
+
+            if (activeCount == 0) continue
+            java.util.Arrays.sort(activeCandidates, 0, activeCount)
+
+            val noteConnections = mutableListOf<NoteConnection>()
+            val tokensA = noteContentTokens[i]
+
+            for (idx in 0 until activeCount) {
+                val j = activeCandidates[idx]
                 val noteB = notes[j]
 
-                val signalStrengths = mutableListOf<Pair<String, Float>>()
+                var sigCount = 0
+                signalNames.clear()
 
-                // 1. Cross-references (word-boundary): does noteA mention noteB's title or filename?
-                val crossRefStrength = crossReferenceStrength(noteA.content, noteB)
-                if (crossRefStrength > 0f) {
-                    signalStrengths.add(SIGNAL_CROSS_REF to crossRefStrength)
+                // 1. Cross-references (only if noteB was flagged by anchor index)
+                if (crossRefCandidateStamp[j] == crossStamp) {
+                    val cands = crossRefCandidatesByNote[j]
+                    var matched = false
+                    for (cIdx in cands.indices) {
+                        if (cands[cIdx].matches(textLowerA, alnumTokenSets[i])) {
+                            matched = true
+                            break
+                        }
+                    }
+                    if (matched) {
+                        signalNames.add(SIGNAL_CROSS_REF)
+                        signalValues[sigCount++] = STRENGTH_CROSS_REF
+                    }
                 }
 
                 // 2. Shared tags
-                val sharedTags = noteA.tags.intersect(noteB.tags.toSet())
-                if (sharedTags.size >= MIN_SHARED_TAGS) {
-                    signalStrengths.add(SIGNAL_TAGS to STRENGTH_SHARED_TAGS)
+                if (tagCounts[j] >= MIN_SHARED_TAGS) {
+                    signalNames.add(SIGNAL_TAGS)
+                    signalValues[sigCount++] = STRENGTH_SHARED_TAGS
                 }
 
-                // 3. BM25 content similarity (from the prebuilt index).
-                // Requires a meaningful number of shared content tokens: BM25's idf
-                // inflates a single rare shared term (short corpora especially), so a
-                // lone coincidental word must not on its own create a topical link.
-                val sharedContentTokens = noteContentTokens[noteA.fileName]
-                    ?.intersect(noteContentTokens[noteB.fileName].orEmpty())
-                    ?.size ?: 0
-                val contentScore = bm25Candidates[noteA.fileName]?.get(noteB.fileName) ?: 0f
-                if (contentScore > 0f && sharedContentTokens >= MIN_SHARED_CONTENT_TOKENS) {
-                    // Map BM25 score into 0.3..0.7 band.
+                // 3. BM25 content similarity (shared tokens checked ONLY when BM25 > 0)
+                val contentScore = bm25CandidateScores[j]
+                if (contentScore > 0f && hasAtLeastShared(tokensA, noteContentTokens[j], MIN_SHARED_CONTENT_TOKENS)) {
                     val mapped = (0.3f + contentScore.coerceIn(0f, 1f) * 0.4f).coerceIn(0.3f, 0.7f)
-                    signalStrengths.add(SIGNAL_CONTENT to mapped)
+                    signalNames.add(SIGNAL_CONTENT)
+                    signalValues[sigCount++] = mapped
                 }
 
                 // 4. Embedding cosine similarity
-                val embeddingScore = embeddingSimilarity(noteA.fileName, noteB.fileName, vectors)
+                val embeddingScore = embMapA?.get(j) ?: 0f
                 if (embeddingScore > 0f) {
-                    signalStrengths.add(SIGNAL_SEMANTIC to embeddingScore.coerceIn(0f, 0.8f))
+                    signalNames.add(SIGNAL_SEMANTIC)
+                    signalValues[sigCount++] = embeddingScore
                 }
 
                 // 5. Shared concepts
-                if (sharedSetSize(noteConceptSets, noteA.fileName, noteB.fileName) >= MIN_SHARED_CONCEPTS) {
-                    signalStrengths.add(SIGNAL_CONCEPT to STRENGTH_SHARED_CONCEPTS)
+                if (conceptCounts[j] >= MIN_SHARED_CONCEPTS) {
+                    signalNames.add(SIGNAL_CONCEPT)
+                    signalValues[sigCount++] = STRENGTH_SHARED_CONCEPTS
                 }
 
                 // 6. Shared memory-layer entities
-                if (sharedSetSize(noteEntityIds, noteA.fileName, noteB.fileName) >= MIN_SHARED_ENTITIES) {
-                    signalStrengths.add(SIGNAL_ENTITY to STRENGTH_SHARED_ENTITIES)
+                if (entityCounts[j] >= MIN_SHARED_ENTITIES) {
+                    signalNames.add(SIGNAL_ENTITY)
+                    signalValues[sigCount++] = STRENGTH_SHARED_ENTITIES
                 }
+
+                // Category (0.1) and temporal (0.2) alone can never reach MIN_CONNECTION_STRENGTH (0.4).
+                if (sigCount == 0) continue
 
                 // 7. Category match (weak)
                 if (noteA.category == noteB.category &&
                     noteA.category != "Uncategorized" &&
                     noteA.category.isNotBlank()
                 ) {
-                    signalStrengths.add(SIGNAL_CATEGORY to STRENGTH_CATEGORY)
+                    signalNames.add(SIGNAL_CATEGORY)
+                    signalValues[sigCount++] = STRENGTH_CATEGORY
                 }
 
                 // 8. Temporal proximity (weak)
                 val timeDiff = kotlin.math.abs(noteA.lastModifiedEpoch - noteB.lastModifiedEpoch)
                 if (timeDiff in 1..TEMPORAL_WINDOW_MS) {
-                    signalStrengths.add(SIGNAL_TEMPORAL to STRENGTH_TEMPORAL)
+                    signalNames.add(SIGNAL_TEMPORAL)
+                    signalValues[sigCount++] = STRENGTH_TEMPORAL
                 }
 
-                val combined = combineStrengths(signalStrengths) ?: continue
+                var maxSignal = signalValues[0]
+                var dominantIdx = 0
+                var agreementCount = if (signalValues[0] >= SIGNAL_AGREEMENT_FLOOR) 1 else 0
+                for (sIdx in 1 until sigCount) {
+                    val v = signalValues[sIdx]
+                    if (v > maxSignal) {
+                        maxSignal = v
+                        dominantIdx = sIdx
+                    }
+                    if (v >= SIGNAL_AGREEMENT_FLOOR) {
+                        agreementCount++
+                    }
+                }
+                val bonus = SIGNAL_AGREEMENT_BONUS * (agreementCount - 1).coerceAtLeast(0)
+                val combined = (maxSignal + bonus).coerceAtMost(1f)
                 if (combined < MIN_CONNECTION_STRENGTH) continue
 
-                val relationship = if (signalStrengths.any { it.first == SIGNAL_CROSS_REF }) {
+                val relationship = if (signalNames.contains(SIGNAL_CROSS_REF)) {
                     "references"
                 } else {
                     "related"
                 }
-                val dominant = signalStrengths.maxByOrNull { it.second }!!.first
-                val contributingSignals = signalStrengths.map { it.first }.distinct()
+                val dominant = signalNames[dominantIdx]
+                val contributingSignals = signalNames.distinct()
 
                 noteConnections.add(NoteConnection(
                     sourceFileName = noteA.fileName,
@@ -213,13 +473,14 @@ class AutoLinker(
                 ))
             }
 
-            // Cap per-note connections by strength
-            connections.addAll(
-                noteConnections
-                    .distinctBy { it.targetFileName }
-                    .sortedByDescending { it.strength }
-                    .take(MAX_CONNECTIONS_PER_NOTE)
-            )
+            if (noteConnections.isNotEmpty()) {
+                connections.addAll(
+                    noteConnections
+                        .distinctBy { it.targetFileName }
+                        .sortedByDescending { it.strength }
+                        .take(MAX_CONNECTIONS_PER_NOTE)
+                )
+            }
         }
 
         // Deduplicate: keep the strongest connection between any pair
@@ -236,6 +497,145 @@ class AutoLinker(
         )
     }
 
+    private class CrossRefCandidate(
+        val phrase: String,
+        val hasSpace: Boolean,
+        val regex: Regex?,
+        val alnumRuns: List<String>
+    ) {
+        fun rarestAnchor(tokenDf: Map<String, Int>): String? {
+            if (alnumRuns.isEmpty()) return null
+            var best = alnumRuns[0]
+            var bestDf = tokenDf[best] ?: 0
+            for (k in 1 until alnumRuns.size) {
+                val run = alnumRuns[k]
+                val df = tokenDf[run] ?: 0
+                if (df < bestDf) {
+                    best = run
+                    bestDf = df
+                }
+            }
+            return best
+        }
+
+        fun matches(textLower: String, tokensInText: Set<String>): Boolean {
+            for (k in alnumRuns.indices) {
+                if (alnumRuns[k] !in tokensInText) return false
+            }
+            if (textLower.indexOf(phrase) < 0) return false
+            return if (hasSpace) {
+                regex!!.containsMatchIn(textLower)
+            } else {
+                wordBoundaryMatchSingle(textLower, phrase)
+            }
+        }
+
+        private fun isAsciiAlnum(c: Char): Boolean =
+            (c in 'a'..'z') || (c in '0'..'9')
+
+        private fun wordBoundaryMatchSingle(text: String, phrase: String): Boolean {
+            if (phrase.isEmpty()) return false
+            var idx = text.indexOf(phrase)
+            val pLen = phrase.length
+            val tLen = text.length
+            while (idx >= 0) {
+                val leftOk = idx == 0 || !isAsciiAlnum(text[idx - 1])
+                val end = idx + pLen
+                val rightOk = end == tLen || !isAsciiAlnum(text[end])
+                if (leftOk && rightOk) return true
+                idx = text.indexOf(phrase, idx + 1)
+            }
+            return false
+        }
+    }
+
+    private fun buildCrossRefCandidates(other: NoteFile): List<CrossRefCandidate> {
+        val displayTitle = other.fileName.noteDisplayTitle().lowercase()
+        val rawFileName = other.fileName.lowercase()
+        val stem = rawFileName.removeSuffix(".json").removeSuffix(".txt").replace("_", " ")
+
+        val rawList = listOf(displayTitle, rawFileName, stem)
+            .filter { it.isNotBlank() }
+            .distinct()
+
+        return rawList.map { phrase ->
+            val hasSpace = phrase.contains(" ")
+            val regex = if (hasSpace) Regex("\\b${Regex.escape(phrase)}\\b") else null
+            CrossRefCandidate(
+                phrase = phrase,
+                hasSpace = hasSpace,
+                regex = regex,
+                alnumRuns = extractAlnumList(phrase)
+            )
+        }
+    }
+
+    private fun extractAlnumTokens(text: String): HashSet<String> {
+        val set = HashSet<String>()
+        val len = text.length
+        var i = 0
+        while (i < len) {
+            if (isAsciiAlnum(text[i])) {
+                val start = i
+                i++
+                while (i < len && isAsciiAlnum(text[i])) i++
+                set.add(text.substring(start, i))
+            } else {
+                i++
+            }
+        }
+        return set
+    }
+
+    private fun extractAlnumList(text: String): List<String> {
+        val list = ArrayList<String>(4)
+        val len = text.length
+        var i = 0
+        while (i < len) {
+            if (isAsciiAlnum(text[i])) {
+                val start = i
+                i++
+                while (i < len && isAsciiAlnum(text[i])) i++
+                list.add(text.substring(start, i))
+            } else {
+                i++
+            }
+        }
+        return list
+    }
+
+    private fun hasAtLeastShared(a: Set<String>, b: Set<String>, minShared: Int): Boolean {
+        if (a.size < minShared || b.size < minShared) return false
+        val smaller = if (a.size <= b.size) a else b
+        val larger = if (a.size <= b.size) b else a
+        var count = 0
+        for (item in smaller) {
+            if (item in larger) {
+                count++
+                if (count >= minShared) return true
+            }
+        }
+        return false
+    }
+
+    private fun dotProduct(a: FloatArray, b: FloatArray): Float {
+        var sum = 0f
+        var i = 0
+        val limit = a.size - 3
+        while (i < limit) {
+            sum += a[i] * b[i] +
+                a[i + 1] * b[i + 1] +
+                a[i + 2] * b[i + 2] +
+                a[i + 3] * b[i + 3]
+            i += 4
+        }
+        while (i < a.size) {
+            sum += a[i] * b[i]
+            i++
+        }
+        return sum
+    }
+
     /**
      * Compute content similarity between two notes using BM25.
      * Uses note A's content as a query against note B's content.
@@ -248,89 +648,8 @@ class AutoLinker(
         return results.firstOrNull()?.score ?: 0f
     }
 
-    /**
-     * Word-boundary cross-reference: does [text] mention [other]'s display title or raw filename?
-     * Matches whole words/phrases only, so "app" won't match "happy" or "mapping".
-     */
-    private fun crossReferenceStrength(text: String, other: NoteFile): Float {
-        val textLower = text.lowercase()
-        val displayTitle = other.fileName.noteDisplayTitle().lowercase()
-        val rawFileName = other.fileName.lowercase()
-        // Also match the file stem without extension, e.g. "meeting_notes" or "meeting notes".
-        val stem = rawFileName.removeSuffix(".json").removeSuffix(".txt").replace("_", " ")
-
-        val candidates = listOf(displayTitle, rawFileName, stem)
-            .filter { it.isNotBlank() }
-            .distinct()
-
-        for (candidate in candidates) {
-            if (wordBoundaryMatch(textLower, candidate)) return STRENGTH_CROSS_REF
-        }
-        return 0f
-    }
-
-    /** True if [text] contains [phrase] as a whole word/phrase (word boundaries on both sides). */
-    private fun wordBoundaryMatch(text: String, phrase: String): Boolean {
-        if (phrase.isEmpty()) return false
-        // Multi-word phrases match as-is; single tokens get \b word boundaries.
-        val pattern = if (phrase.contains(" ")) {
-            "\\b${Regex.escape(phrase)}\\b"
-        } else {
-            "(?<![a-z0-9])${Regex.escape(phrase)}(?![a-z0-9])"
-        }
-        return Regex(pattern).containsMatchIn(text)
-    }
-
-    /** Cosine similarity between two notes' embedding vectors, 0 if unavailable. */
-    private fun embeddingSimilarity(
-        fileNameA: String,
-        fileNameB: String,
-        vectors: Map<String, FloatArray?>
-    ): Float {
-        val vecA = vectors[fileNameA] ?: return 0f
-        val vecB = vectors[fileNameB] ?: return 0f
-        if (vecA.size != vecB.size || vecA.isEmpty()) return 0f
-        val cosine = cosineSimilarity(vecA, vecB)
-        return if (cosine >= EmbeddingIndex.MIN_COSINE_SIMILARITY) cosine else 0f
-    }
-
-    /** Size of the intersection between two notes' sets in the given map. */
-    private fun sharedSetSize(
-        map: Map<String, Set<String>>,
-        fileNameA: String,
-        fileNameB: String
-    ): Int {
-        if (map.isEmpty()) return 0
-        val setA = map[fileNameA] ?: return 0
-        val setB = map[fileNameB] ?: return 0
-        return setA.intersect(setB).size
-    }
-
-    /**
-     * Combine signal strengths: the max signal, plus a bonus for each additional
-     * independent signal at or above [SIGNAL_AGREEMENT_FLOOR]. Returns null if no
-     * signals fired.
-     */
-    private fun combineStrengths(signals: List<Pair<String, Float>>): Float? {
-        if (signals.isEmpty()) return null
-        val max = signals.maxOf { it.second }
-        val agreementCount = signals.count { it.second >= SIGNAL_AGREEMENT_FLOOR } - 1
-        val bonus = SIGNAL_AGREEMENT_BONUS * agreementCount.coerceAtLeast(0)
-        return (max + bonus).coerceAtMost(1f)
-    }
-
-    private fun cosineSimilarity(a: FloatArray, b: FloatArray): Float {
-        var dotProduct = 0f
-        var normA = 0f
-        var normB = 0f
-        for (i in a.indices) {
-            dotProduct += a[i] * b[i]
-            normA += a[i] * a[i]
-            normB += b[i] * b[i]
-        }
-        val denominator = sqrt(normA) * sqrt(normB)
-        return if (denominator > 0f) dotProduct / denominator else 0f
-    }
+    private fun isAsciiAlnum(c: Char): Boolean =
+        (c in 'a'..'z') || (c in '0'..'9')
 
     private fun pairKey(a: String, b: String): String {
         return if (a < b) "$a|$b" else "$b|$a"

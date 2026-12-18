@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Content
+import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
@@ -16,6 +17,7 @@ import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ThinkingConfig
 import com.noteflowai.app.data.chat.OfflineRagPromptBuilder
 import com.noteflowai.app.data.llm.AvailableModels
+import com.noteflowai.app.data.llm.DeviceRamTier
 import com.noteflowai.app.data.llm.LlmConfig
 import com.noteflowai.app.data.llm.ModelId
 import com.noteflowai.app.data.llm.ModelInfo
@@ -179,15 +181,21 @@ class LiteRtInferenceManager(private val context: Context) {
                 var candidateEngine: Engine? = null
                 var initializedBackend = "None"
 
-                // Stage 1: Try GPU / NPU hardware acceleration (if not disabled by previous runtime error)
-                if (!gpuDisabledByRuntimeError) {
+                val modelInfo = AvailableModels.get(modelId)
+                val deviceTier = DeviceRamTier.detect(context)
+                val llmConfig = LlmConfig.forDevice(modelId, deviceTier)
+                val engineMaxNumTokens = llmConfig.contextSize.coerceIn(1024, MAX_NUM_TOKENS)
+
+                // Stage 1: Try GPU / NPU hardware acceleration unless model requires CPU
+                // (e.g. Qwen 3.5 GatedDeltaNet overflows in mobile OpenCL FP16)
+                if (!modelInfo.preferCpuBackend && !gpuDisabledByRuntimeError) {
                     var gpuEngine: Engine? = null
                     try {
-                        Log.i(TAG, "Attempting LiteRT-LM GPU backend initialization: $path")
+                        Log.i(TAG, "Attempting LiteRT-LM GPU backend initialization (maxNumTokens=$engineMaxNumTokens): $path")
                         val gpuConfig = EngineConfig(
                             modelPath = path,
                             backend = Backend.GPU(),
-                            maxNumTokens = MAX_NUM_TOKENS,
+                            maxNumTokens = engineMaxNumTokens,
                             cacheDir = litertCacheDir.absolutePath
                         )
                         gpuEngine = Engine(gpuConfig)
@@ -209,11 +217,11 @@ class LiteRtInferenceManager(private val context: Context) {
                 if (candidateEngine == null) {
                     var cpuEngine: Engine? = null
                     try {
-                        Log.i(TAG, "Attempting LiteRT-LM CPU backend initialization: $path")
+                        Log.i(TAG, "Attempting LiteRT-LM CPU backend initialization (maxNumTokens=$engineMaxNumTokens): $path")
                         val cpuConfig = EngineConfig(
                             modelPath = path,
                             backend = Backend.CPU(),
-                            maxNumTokens = MAX_NUM_TOKENS,
+                            maxNumTokens = engineMaxNumTokens,
                             cacheDir = litertCacheDir.absolutePath
                         )
                         cpuEngine = Engine(cpuConfig)
@@ -239,7 +247,12 @@ class LiteRtInferenceManager(private val context: Context) {
                 _activeBackend.value = initializedBackend
                 currentlyLoadedModelId = modelId.id
                 _isModelReady.value = true
-                Log.i(TAG, "LiteRT-LM loaded model ${modelId.id} with backend $initializedBackend")
+                Log.i(
+                    TAG,
+                    "LiteRT-LM loaded model ${modelId.id} with backend $initializedBackend " +
+                        "(ramTier=${deviceTier.label}, maxNumTokens=$engineMaxNumTokens, " +
+                        "supportsThinking=$loadedModelSupportsThinking, forceDisableThinking=${modelInfo.forceDisableThinking})"
+                )
                 true
             } catch (e: Throwable) {
                 Log.e(TAG, "Unexpected error loading model: ${e.message}", e)
@@ -261,7 +274,8 @@ class LiteRtInferenceManager(private val context: Context) {
         repeatPenalty: Float,
         frequencyPenalty: Float,
         presencePenalty: Float,
-        enableThinking: Boolean?
+        enableThinking: Boolean?,
+        forceDisableThinking: Boolean = false
     ): Flow<String> = callbackFlow {
         try {
             val penaltyConfig = RepetitionPenaltyConfig(
@@ -269,10 +283,12 @@ class LiteRtInferenceManager(private val context: Context) {
                 presencePenalty = presencePenalty,
                 frequencyPenalty = frequencyPenalty
             )
-            val thinkingConfig = if (loadedModelSupportsThinking && enableThinking != null) {
-                ThinkingConfig(enableThinking = enableThinking)
-            } else {
-                null
+            val resolvedEnableThinking = if (forceDisableThinking) false else enableThinking
+            val thinkingConfig = when {
+                forceDisableThinking -> ThinkingConfig(enableThinking = false)
+                loadedModelSupportsThinking && resolvedEnableThinking != null ->
+                    ThinkingConfig(enableThinking = resolvedEnableThinking)
+                else -> null
             }
             conv.sendMessageAsync(
                 prompt,
@@ -306,8 +322,27 @@ class LiteRtInferenceManager(private val context: Context) {
         }
     }
 
+    private fun buildConversationConfig(
+        samplerConfig: SamplerConfig,
+        systemInstruction: String?,
+        history: List<OfflineRagPromptBuilder.LocalChatTurn>
+    ): ConversationConfig {
+        val sysContents = systemInstruction?.takeIf { it.isNotBlank() }?.let { Contents.of(it) }
+        val initialMessages = history.mapNotNull { turn ->
+            val text = turn.content.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            if (turn.isModel) Message.model(text) else Message.user(text)
+        }
+        return ConversationConfig(
+            systemInstruction = sysContents,
+            initialMessages = initialMessages,
+            samplerConfig = samplerConfig
+        )
+    }
+
     /**
      * Real-time streaming generation emitting token deltas as they are decoded.
+     * Pass [systemInstruction] and [history] so LiteRT-LM applies the active model's
+     * native chat template (Gemma, Qwen, Llama) without manual `<start_of_turn>` tags.
      */
     fun generateFlow(
         prompt: String,
@@ -319,9 +354,22 @@ class LiteRtInferenceManager(private val context: Context) {
         frequencyPenalty: Float = 0.0f,
         presencePenalty: Float = 0.0f,
         enableThinking: Boolean? = null,
-        modelId: ModelId = ModelId.fromId(settingsManager.localLlmModelIdBlocking)
+        modelId: ModelId = ModelId.fromId(settingsManager.localLlmModelIdBlocking),
+        systemInstruction: String? = null,
+        history: List<OfflineRagPromptBuilder.LocalChatTurn> = emptyList()
     ): Flow<String> = flow {
-        val safePrompt = OfflineRagPromptBuilder.clampPromptToSafeBudget(prompt)
+        val modelMaxPromptChars = LlmConfig.forContext(modelId, context).maxPromptChars
+        val safePayload = OfflineRagPromptBuilder.clampConversationPayload(
+            OfflineRagPromptBuilder.LocalConversationPayload(
+                systemInstruction = systemInstruction,
+                history = history,
+                prompt = prompt
+            ),
+            maxChars = modelMaxPromptChars
+        )
+        val safePrompt = safePayload.prompt
+        val safeSystem = safePayload.systemInstruction
+        val safeHistory = safePayload.history
         mutex.withLock {
             if (engine == null || currentlyLoadedModelId != modelId.id) {
                 val loaded = loadModel(modelId)
@@ -336,24 +384,30 @@ class LiteRtInferenceManager(private val context: Context) {
                 return@flow
             }
 
+            val activeModelInfo = AvailableModels.get(modelId)
+            val forceNoThink = activeModelInfo.forceDisableThinking
             _isGenerating.value = true
             var conv: Conversation? = null
             var shouldRetryOnCpu = false
-            var conversationConfig: ConversationConfig? = null
+            var samplerConfig: SamplerConfig? = null
             try {
-                val samplerConfig = SamplerConfig(
+                val resolvedSampler = SamplerConfig(
                     topK = topK.coerceAtLeast(1),
                     topP = topP.toDouble().coerceIn(0.01, 1.0),
                     temperature = temperature.toDouble().coerceAtLeast(0.01),
                     seed = 0
                 )
-                conversationConfig = ConversationConfig(
-                    samplerConfig = samplerConfig
+                samplerConfig = resolvedSampler
+                val conversationConfig = buildConversationConfig(
+                    samplerConfig = resolvedSampler,
+                    systemInstruction = safeSystem,
+                    history = safeHistory
                 )
 
                 conv = currentEngine.createConversation(conversationConfig)
                 activeConversation = conv
 
+                var emittedChars = 0
                 streamConversation(
                     conv = conv,
                     prompt = safePrompt,
@@ -361,9 +415,15 @@ class LiteRtInferenceManager(private val context: Context) {
                     repeatPenalty = repeatPenalty,
                     frequencyPenalty = frequencyPenalty,
                     presencePenalty = presencePenalty,
-                    enableThinking = enableThinking
+                    enableThinking = enableThinking,
+                    forceDisableThinking = forceNoThink
                 ).collect { delta ->
+                    emittedChars += delta.length
                     emit(delta)
+                }
+                if (emittedChars == 0 && _activeBackend.value.contains("GPU")) {
+                    Log.w(TAG, "GPU backend emitted 0 chars (possible FP16 NaN collapse). Falling back to CPU (XNNPACK)...")
+                    shouldRetryOnCpu = true
                 }
             } catch (e: CancellationException) {
                 Log.d(TAG, "LiteRT-LM stream generation cancelled")
@@ -375,17 +435,30 @@ class LiteRtInferenceManager(private val context: Context) {
                     errMsg.contains("Exceeding the maximum number of tokens", ignoreCase = true)) {
                     Log.w(TAG, "Prompt tokens exceeded LiteRT-LM capacity: $errMsg. Performing emergency clamp retry...")
                     try {
-                        val emergencyPrompt = OfflineRagPromptBuilder.clampPromptToSafeBudget(safePrompt, maxChars = 5_000)
-                        val retryConv = currentEngine.createConversation(conversationConfig ?: ConversationConfig())
+                        val emergencyPayload = OfflineRagPromptBuilder.clampConversationPayload(
+                            OfflineRagPromptBuilder.LocalConversationPayload(
+                                systemInstruction = safeSystem,
+                                history = emptyList(),
+                                prompt = safePrompt
+                            ),
+                            maxChars = 5_000
+                        )
+                        val emergencyConfig = samplerConfig?.let {
+                            buildConversationConfig(it, emergencyPayload.systemInstruction, emptyList())
+                        } ?: ConversationConfig(
+                            systemInstruction = emergencyPayload.systemInstruction?.let { Contents.of(it) }
+                        )
+                        val retryConv = currentEngine.createConversation(emergencyConfig)
                         activeConversation = retryConv
                         streamConversation(
                             conv = retryConv,
-                            prompt = emergencyPrompt,
+                            prompt = emergencyPayload.prompt,
                             maxTokens = maxTokens,
                             repeatPenalty = repeatPenalty,
                             frequencyPenalty = frequencyPenalty,
                             presencePenalty = presencePenalty,
-                            enableThinking = enableThinking
+                            enableThinking = enableThinking,
+                            forceDisableThinking = forceNoThink
                         ).collect { delta ->
                             emit(delta)
                         }
@@ -416,13 +489,15 @@ class LiteRtInferenceManager(private val context: Context) {
                 if (loaded && engine != null) {
                     var cpuConv: Conversation? = null
                     try {
-                        val samplerConfig = SamplerConfig(
+                        val cpuSampler = SamplerConfig(
                             topK = topK.coerceAtLeast(1),
                             topP = topP.toDouble().coerceIn(0.01, 1.0),
                             temperature = temperature.toDouble().coerceAtLeast(0.01),
                             seed = 0
                         )
-                        cpuConv = engine!!.createConversation(ConversationConfig(samplerConfig = samplerConfig))
+                        cpuConv = engine!!.createConversation(
+                            buildConversationConfig(cpuSampler, safeSystem, safeHistory)
+                        )
                         activeConversation = cpuConv
                         streamConversation(
                             conv = cpuConv,
@@ -431,7 +506,8 @@ class LiteRtInferenceManager(private val context: Context) {
                             repeatPenalty = repeatPenalty,
                             frequencyPenalty = frequencyPenalty,
                             presencePenalty = presencePenalty,
-                            enableThinking = enableThinking
+                            enableThinking = enableThinking,
+                            forceDisableThinking = forceNoThink
                         ).collect { delta ->
                             emit(delta)
                         }
@@ -469,10 +545,24 @@ class LiteRtInferenceManager(private val context: Context) {
         frequencyPenalty: Float = 0.0f,
         presencePenalty: Float = 0.0f,
         enableThinking: Boolean? = null,
-        modelId: ModelId = ModelId.fromId(settingsManager.localLlmModelIdBlocking)
+        modelId: ModelId = ModelId.fromId(settingsManager.localLlmModelIdBlocking),
+        systemInstruction: String? = null,
+        history: List<OfflineRagPromptBuilder.LocalChatTurn> = emptyList()
     ): String = withContext(Dispatchers.IO) {
         val cacheKey = if (temperature <= 0.1f) {
-            computeCacheKey(prompt, maxTokens, temperature, topP, topK, repeatPenalty, frequencyPenalty, presencePenalty, enableThinking)
+            computeCacheKey(
+                prompt = prompt,
+                systemInstruction = systemInstruction,
+                history = history,
+                maxTokens = maxTokens,
+                temperature = temperature,
+                topP = topP,
+                topK = topK,
+                repeatPenalty = repeatPenalty,
+                frequencyPenalty = frequencyPenalty,
+                presencePenalty = presencePenalty,
+                enableThinking = enableThinking
+            )
         } else null
 
         if (cacheKey != null) {
@@ -496,7 +586,9 @@ class LiteRtInferenceManager(private val context: Context) {
                 frequencyPenalty = frequencyPenalty,
                 presencePenalty = presencePenalty,
                 enableThinking = enableThinking,
-                modelId = modelId
+                modelId = modelId,
+                systemInstruction = systemInstruction,
+                history = history
             ).collect { delta ->
                 sb.append(delta)
             }
@@ -531,11 +623,11 @@ class LiteRtInferenceManager(private val context: Context) {
         } else {
             userContent
         }
-        val prompt = "<start_of_turn>user\n$systemPrompt\n\n$clamped<end_of_turn>\n<start_of_turn>model\n"
         return withContext(Dispatchers.IO) {
             withTimeoutOrNull(150_000L) {
                 generate(
-                    prompt = prompt,
+                    prompt = clamped,
+                    systemInstruction = systemPrompt.takeIf { it.isNotBlank() },
                     maxTokens = maxTokens,
                     temperature = settingsManager.aiTemperature.first(),
                     topP = settingsManager.aiTopP.first(),
@@ -601,6 +693,19 @@ class LiteRtInferenceManager(private val context: Context) {
         _isGenerating.value = false
     }
 
+    fun isEngineLoaded(): Boolean = engine != null
+
+    /**
+     * Releases the native LiteRT-LM engine only when no load or generation is active.
+     * Safe to invoke from Android onTrimMemory / onLowMemory callbacks.
+     */
+    fun unloadIfIdle(): Boolean {
+        if (_isGenerating.value || _isLoading.value || engine == null) return false
+        Log.w(TAG, "Unloading idle LiteRT-LM engine ($currentlyLoadedModelId) due to system memory pressure")
+        freeInternal()
+        return true
+    }
+
     fun free() {
         freeInternal()
     }
@@ -618,11 +723,15 @@ class LiteRtInferenceManager(private val context: Context) {
     }
 
     private fun computeCacheKey(
-        prompt: String, maxTokens: Int, temperature: Float,
+        prompt: String,
+        systemInstruction: String?,
+        history: List<OfflineRagPromptBuilder.LocalChatTurn>,
+        maxTokens: Int, temperature: Float,
         topP: Float, topK: Int, repeatPenalty: Float,
         frequencyPenalty: Float, presencePenalty: Float, enableThinking: Boolean?
     ): String {
-        val key = "$prompt|$maxTokens|$temperature|$topP|$topK|$repeatPenalty|$frequencyPenalty|$presencePenalty|$enableThinking"
+        val historyKey = history.joinToString("\u001e") { "${if (it.isModel) "m" else "u"}:${it.content}" }
+        val key = "${systemInstruction.orEmpty()}|$historyKey|$prompt|$maxTokens|$temperature|$topP|$topK|$repeatPenalty|$frequencyPenalty|$presencePenalty|$enableThinking"
         val md = MessageDigest.getInstance("MD5")
         val digest = md.digest(key.toByteArray())
         return digest.joinToString("") { "%02x".format(it) }

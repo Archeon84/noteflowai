@@ -49,6 +49,8 @@ class BackupManager(private val context: Context) {
 
     companion object {
         const val MAGIC_HEADER = "NFENC01"
+        const val MAGIC_HEADER_V2 = "NFENC02"
+        private const val HEADER_LENGTH_BYTES = 7 + 16 + 12 // magic + salt + iv
         private const val MAX_SETTINGS_JSON_BYTES = 1024 * 1024 // 1 MB cap for settings.json
         internal const val MAX_RESTORE_ENTRY_BYTES = 100L * 1024 * 1024 // 100 MB per restored entry
         internal const val MAX_RESTORE_TOTAL_BYTES = 512L * 1024 * 1024 // 512 MB total restored archive cap
@@ -73,19 +75,40 @@ class BackupManager(private val context: Context) {
             val keyBytes = secretKeyFactory.generateSecret(keySpec).encoded
             val secretKey = SecretKeySpec(keyBytes, "AES")
 
+            val header = ByteArrayOutputStream(HEADER_LENGTH_BYTES).apply {
+                write(MAGIC_HEADER_V2.toByteArray(Charsets.US_ASCII))
+                write(salt)
+                write(iv)
+            }.toByteArray()
+
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             val gcmSpec = GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv)
             cipher.init(Cipher.ENCRYPT_MODE, secretKey, gcmSpec)
+            // Authenticate magic header, salt, and IV via GCM AAD
+            cipher.updateAAD(header)
 
-            // Write Header: MAGIC (7 bytes) + Salt (16 bytes) + IV (12 bytes)
-            outputStream.write(MAGIC_HEADER.toByteArray(Charsets.US_ASCII))
-            outputStream.write(salt)
-            outputStream.write(iv)
+            outputStream.write(header)
 
-            // Encrypt and write payload
-            CipherOutputStream(outputStream, cipher).use { cos ->
-                inputStream.copyTo(cos)
+            val buf = ByteArray(8192)
+            while (true) {
+                val read = inputStream.read(buf)
+                if (read == -1) break
+                val out = cipher.update(buf, 0, read)
+                if (out != null && out.isNotEmpty()) outputStream.write(out)
             }
+            val finalBlock = cipher.doFinal()
+            if (finalBlock != null && finalBlock.isNotEmpty()) outputStream.write(finalBlock)
+            outputStream.flush()
+        }
+
+        private fun readExact(input: InputStream, target: ByteArray): Boolean {
+            var offset = 0
+            while (offset < target.size) {
+                val r = input.read(target, offset, target.size - offset)
+                if (r == -1) return false
+                offset += r
+            }
+            return true
         }
 
         fun decryptContainer(
@@ -94,18 +117,23 @@ class BackupManager(private val context: Context) {
             password: String
         ) {
             val magicBytes = ByteArray(7)
-            val readMagic = inputStream.read(magicBytes)
-            if (readMagic != 7 || String(magicBytes, Charsets.US_ASCII) != MAGIC_HEADER) {
+            if (!readExact(inputStream, magicBytes)) {
                 throw IllegalArgumentException("Invalid encrypted backup archive header")
+            }
+            val magic = String(magicBytes, Charsets.US_ASCII)
+            val useHeaderAad = when (magic) {
+                MAGIC_HEADER_V2 -> true
+                MAGIC_HEADER -> false
+                else -> throw IllegalArgumentException("Invalid encrypted backup archive header")
             }
 
             val salt = ByteArray(SALT_LENGTH_BYTES)
-            if (inputStream.read(salt) != SALT_LENGTH_BYTES) {
+            if (!readExact(inputStream, salt)) {
                 throw IllegalArgumentException("Corrupted backup header: incomplete salt")
             }
 
             val iv = ByteArray(IV_LENGTH_BYTES)
-            if (inputStream.read(iv) != IV_LENGTH_BYTES) {
+            if (!readExact(inputStream, iv)) {
                 throw IllegalArgumentException("Corrupted backup header: incomplete IV")
             }
 
@@ -117,10 +145,27 @@ class BackupManager(private val context: Context) {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             val gcmSpec = GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv)
             cipher.init(Cipher.DECRYPT_MODE, secretKey, gcmSpec)
-
-            CipherInputStream(inputStream, cipher).use { cis ->
-                cis.copyTo(outputStream)
+            if (useHeaderAad) {
+                val header = ByteArrayOutputStream(HEADER_LENGTH_BYTES).apply {
+                    write(magicBytes)
+                    write(salt)
+                    write(iv)
+                }.toByteArray()
+                cipher.updateAAD(header)
             }
+
+            // Use explicit update()+doFinal() instead of CipherInputStream so AEADBadTagException
+            // is guaranteed to throw on tamper or wrong password rather than being swallowed.
+            val buf = ByteArray(8192)
+            while (true) {
+                val read = inputStream.read(buf)
+                if (read == -1) break
+                val out = cipher.update(buf, 0, read)
+                if (out != null && out.isNotEmpty()) outputStream.write(out)
+            }
+            val finalBlock = cipher.doFinal()
+            if (finalBlock != null && finalBlock.isNotEmpty()) outputStream.write(finalBlock)
+            outputStream.flush()
         }
     }
 
@@ -162,19 +207,31 @@ class BackupManager(private val context: Context) {
 
                         if (notesDir.exists()) {
                             notesDir.listFiles()?.forEach { file ->
-                                streamFileToZip(zos, "notes/${file.name}", file)
+                                if (file.isFile) {
+                                    putZipEntry(
+                                        zos,
+                                        "notes/${file.name}",
+                                        com.noteflowai.app.security.EncryptedFileStore.readText(file).toByteArray(Charsets.UTF_8)
+                                    )
+                                }
                             }
                         }
 
                         if (includeRecordings && recordingsDir.exists()) {
                             recordingsDir.listFiles()?.forEach { file ->
-                                streamFileToZip(zos, "recordings/${file.name}", file)
+                                if (file.isFile) streamFileToZip(zos, "recordings/${file.name}", file)
                             }
                         }
 
                         if (chatsDir.exists()) {
                             chatsDir.listFiles()?.forEach { file ->
-                                streamFileToZip(zos, "chats/${file.name}", file)
+                                if (file.isFile) {
+                                    putZipEntry(
+                                        zos,
+                                        "chats/${file.name}",
+                                        com.noteflowai.app.security.EncryptedFileStore.readText(file).toByteArray(Charsets.UTF_8)
+                                    )
+                                }
                             }
                         }
                     }
@@ -193,19 +250,31 @@ class BackupManager(private val context: Context) {
 
                     if (notesDir.exists()) {
                         notesDir.listFiles()?.forEach { file ->
-                            streamFileToZip(zos, "notes/${file.name}", file)
+                            if (file.isFile) {
+                                putZipEntry(
+                                    zos,
+                                    "notes/${file.name}",
+                                    com.noteflowai.app.security.EncryptedFileStore.readText(file).toByteArray(Charsets.UTF_8)
+                                )
+                            }
                         }
                     }
 
                     if (includeRecordings && recordingsDir.exists()) {
                         recordingsDir.listFiles()?.forEach { file ->
-                            streamFileToZip(zos, "recordings/${file.name}", file)
+                            if (file.isFile) streamFileToZip(zos, "recordings/${file.name}", file)
                         }
                     }
 
                     if (chatsDir.exists()) {
                         chatsDir.listFiles()?.forEach { file ->
-                            streamFileToZip(zos, "chats/${file.name}", file)
+                            if (file.isFile) {
+                                putZipEntry(
+                                    zos,
+                                    "chats/${file.name}",
+                                    com.noteflowai.app.security.EncryptedFileStore.readText(file).toByteArray(Charsets.UTF_8)
+                                )
+                            }
                         }
                     }
                 }
@@ -258,11 +327,12 @@ class BackupManager(private val context: Context) {
                 return@withContext BackupResult(false, "Backup file not found")
             }
 
-            // Check if file is encrypted with MAGIC_HEADER
+            // Check if file is encrypted with MAGIC_HEADER (v1) or MAGIC_HEADER_V2 (v2 AAD)
             val headerBytes = ByteArray(7)
             val isEncrypted = FileInputStream(backupFile).use { fis ->
                 val read = fis.read(headerBytes)
-                read == 7 && String(headerBytes, Charsets.US_ASCII) == MAGIC_HEADER
+                val magic = if (read == 7) String(headerBytes, Charsets.US_ASCII) else ""
+                magic == MAGIC_HEADER || magic == MAGIC_HEADER_V2
             }
 
             val targetZipFile: File
@@ -294,8 +364,15 @@ class BackupManager(private val context: Context) {
             var recordingsRestored = 0
             var chatsRestored = 0
             var settingsRestored = false
+            var pendingSettingsJson: String? = null
+            var sawRecordingsSection = false
             var totalEntries = 0
             var totalRestoredBytes = 0L
+
+            val stageRoot = File(context.cacheDir, "restore_stage_${System.nanoTime()}")
+            val stageNotes = File(stageRoot, "notes").apply { mkdirs() }
+            val stageRecordings = File(stageRoot, "recordings").apply { mkdirs() }
+            val stageChats = File(stageRoot, "chats").apply { mkdirs() }
 
             try {
                 ZipInputStream(BufferedInputStream(FileInputStream(targetZipFile))).use { zis ->
@@ -313,28 +390,24 @@ class BackupManager(private val context: Context) {
                             if (totalRestoredBytes > maxTotalBytes) {
                                 throw IllegalArgumentException("Backup archive exceeds maximum uncompressed size")
                             }
-                            restoreSettings(String(bytes), settingsManager)
-                            settingsRestored = true
-                        } else if (!entry.isDirectory) {
-                            val targetDir = when {
-                                name.startsWith("notes/") -> notesDir
-                                name.startsWith("recordings/") -> recordingsDir
-                                name.startsWith("chats/") -> chatsDir
-                                else -> null
+                            pendingSettingsJson = String(bytes)
+                        } else {
+                            if (name.startsWith("recordings/")) {
+                                sawRecordingsSection = true
                             }
-                            if (targetDir != null) {
-                                val fileName = name.substringAfter('/')
-                                val destFile = File(targetDir, fileName)
-                                if (isValidEntryFileName(fileName) &&
-                                    isWithinDirectory(destFile, targetDir) &&
-                                    (overwrite || !destFile.exists())
-                                ) {
-                                    val remaining = (maxTotalBytes - totalRestoredBytes).coerceAtLeast(0L)
-                                    totalRestoredBytes += writeZipEntryTo(zis, destFile, minOf(maxEntryBytes, remaining))
-                                    when (targetDir) {
-                                        notesDir -> notesRestored++
-                                        recordingsDir -> recordingsRestored++
-                                        chatsDir -> chatsRestored++
+                            if (!entry.isDirectory) {
+                                val stageDir = when {
+                                    name.startsWith("notes/") -> stageNotes
+                                    name.startsWith("recordings/") -> stageRecordings
+                                    name.startsWith("chats/") -> stageChats
+                                    else -> null
+                                }
+                                if (stageDir != null) {
+                                    val fileName = name.substringAfter('/')
+                                    val stagedFile = File(stageDir, fileName)
+                                    if (isValidEntryFileName(fileName) && isWithinDirectory(stagedFile, stageDir)) {
+                                        val remaining = (maxTotalBytes - totalRestoredBytes).coerceAtLeast(0L)
+                                        totalRestoredBytes += writeZipEntryTo(zis, stagedFile, minOf(maxEntryBytes, remaining))
                                     }
                                 }
                             }
@@ -343,7 +416,30 @@ class BackupManager(private val context: Context) {
                         entry = zis.nextEntry
                     }
                 }
+
+                // Commit staged restore only after the archive is verified complete and within caps.
+                pendingSettingsJson?.let {
+                    restoreSettings(it, settingsManager)
+                    settingsRestored = true
+                }
+
+                notesDir.mkdirs()
+                recordingsDir.mkdirs()
+                chatsDir.mkdirs()
+
+                if (overwrite) {
+                    notesDir.listFiles()?.forEach { it.deleteRecursively() }
+                    chatsDir.listFiles()?.forEach { it.deleteRecursively() }
+                    if (sawRecordingsSection) {
+                        recordingsDir.listFiles()?.forEach { it.deleteRecursively() }
+                    }
+                }
+
+                notesRestored = commitStagedFiles(stageNotes, notesDir, overwrite, encryptTextAtRest = true)
+                recordingsRestored = commitStagedFiles(stageRecordings, recordingsDir, overwrite, encryptTextAtRest = false)
+                chatsRestored = commitStagedFiles(stageChats, chatsDir, overwrite, encryptTextAtRest = true)
             } finally {
+                stageRoot.deleteRecursively()
                 if (isTempZip) {
                     targetZipFile.delete()
                 }
@@ -353,6 +449,9 @@ class BackupManager(private val context: Context) {
             noteRepository.refreshNotesList()
             recordingRepository.refresh()
             chatRepository.refresh()
+
+            // Reconcile derived memory, capture, and search/graph state so restored files are not paired with stale DB/index rows.
+            reconcileDerivedStateAfterRestore(overwrite = overwrite, hasRestoredNotes = notesRestored > 0)
 
             val msg = buildString {
                 append("Restored: ")
@@ -411,12 +510,12 @@ class BackupManager(private val context: Context) {
             (map["transcription_language"] as? String)?.let { sm.setTranscriptionLanguage(it) }
             (map["app_theme"] as? String)?.let { sm.setAppTheme(it) }
             (map["app_font"] as? String)?.let { sm.setAppFont(it) }
-            (map["is_online_mode"] as? Boolean)?.let { sm.setOnlineMode(it) }
-            // Never overwrite endpoint URLs (ai_base_url, ai_search_api_url) or provider
-            // routing from an untrusted backup archive, as doing so would redirect the
-            // user's existing API keys and RAG note context to an attacker-chosen host.
-            if (map.containsKey("ai_model_name") || map.containsKey("ai_system_prompt") ||
-                map.containsKey("ai_temperature") || map.containsKey("ai_presence_penalty") ||
+            // Never overwrite security- or privacy-sensitive settings from an untrusted backup:
+            // - ai_base_url / ai_search_api_url / ai_provider (credential/context exfiltration)
+            // - is_online_mode (silent cloud transcription downgrade)
+            // - ai_system_prompt (persistent prompt injection)
+            // - ai_model_name (cost/routing manipulation)
+            if (map.containsKey("ai_temperature") || map.containsKey("ai_presence_penalty") ||
                 map.containsKey("ai_top_p") || map.containsKey("ai_context_tokens") ||
                 map.containsKey("ai_kv_cache")
             ) {
@@ -424,8 +523,8 @@ class BackupManager(private val context: Context) {
                     provider = sm.aiProvider.first(),
                     apiKey = sm.aiApiKeyBlocking,
                     baseUrl = sm.aiBaseUrl.first(),
-                    modelName = (map["ai_model_name"] as? String) ?: sm.aiModelName.first(),
-                    systemPrompt = (map["ai_system_prompt"] as? String) ?: sm.aiSystemPrompt.first(),
+                    modelName = sm.aiModelName.first(),
+                    systemPrompt = sm.aiSystemPrompt.first(),
                     temperature = (map["ai_temperature"] as? Double)?.toFloat() ?: sm.aiTemperature.first(),
                     presencePenalty = (map["ai_presence_penalty"] as? Double)?.toFloat() ?: sm.aiPresencePenalty.first(),
                     topP = (map["ai_top_p"] as? Double)?.toFloat() ?: sm.aiTopP.first(),
@@ -494,6 +593,59 @@ class BackupManager(private val context: Context) {
         } catch (e: Exception) {
             destFile.delete()
             throw e
+        }
+    }
+
+    private fun commitStagedFiles(
+        stageDir: File,
+        targetDir: File,
+        overwrite: Boolean,
+        encryptTextAtRest: Boolean = false
+    ): Int {
+        var count = 0
+        val stagedFiles = stageDir.listFiles() ?: return 0
+        for (staged in stagedFiles) {
+            if (!staged.isFile) continue
+            val dest = File(targetDir, staged.name)
+            if (!isWithinDirectory(dest, targetDir)) continue
+            if (overwrite || !dest.exists()) {
+                if (dest.exists()) dest.delete()
+                if (encryptTextAtRest) {
+                    val content = staged.readText(Charsets.UTF_8)
+                    com.noteflowai.app.security.EncryptedFileStore.writeText(dest, content)
+                    staged.delete()
+                } else {
+                    if (!staged.renameTo(dest)) {
+                        staged.copyTo(dest, overwrite = true)
+                        staged.delete()
+                    }
+                }
+                count++
+            }
+        }
+        return count
+    }
+
+    private suspend fun reconcileDerivedStateAfterRestore(overwrite: Boolean, hasRestoredNotes: Boolean) {
+        if (overwrite) {
+            runCatching {
+                com.noteflowai.app.data.memory.repository.MemoryRepository(context).purgeDerivedMemoryData()
+            }
+            runCatching {
+                com.noteflowai.app.data.capture.RawCaptureRepository.getInstance(context).clearAll()
+            }
+            runCatching {
+                com.noteflowai.app.data.memory.pipeline.SegmentIndexService.getInstance(context).clearAll()
+            }
+            runCatching {
+                com.noteflowai.app.data.memory.pipeline.SegmentEmbeddingService.getInstance(context).clearAll()
+            }
+        }
+        runCatching { com.noteflowai.app.data.search.NoteIndexPersistence.clear(context) }
+        runCatching { com.noteflowai.app.data.search.EmbeddingIndex().clear(context) }
+        runCatching { com.noteflowai.app.data.concept.ConceptGraphRepository.getInstance(context).clear(context) }
+        if (hasRestoredNotes && overwrite) {
+            runCatching { com.noteflowai.app.data.memory.rebuild.MemoryRebuildScheduler.enqueue(context) }
         }
     }
 }

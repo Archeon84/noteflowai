@@ -55,4 +55,38 @@ class NoteWindowSplitterTest {
         assertEquals(listOf(0), rankWindows(floatArrayOf(1f), listOf(emptyList())))
         assertEquals(emptyList<Int>(), rankWindows(floatArrayOf(1f), emptyList()))
     }
+
+    @Test
+    fun `heading aware splitting injects title and section breadcrumbs`() {
+        val md = """
+            # Family Info
+            ## Birthdays
+            Muhammad Hamizan Hakimi was born on 3 May 2008. ${"Details about celebration plans. ".repeat(15)}
+
+            ## Travel Plans
+            Flight to Kuching departs on 14 December 2026. ${"Itinerary and hotel details here. ".repeat(15)}
+        """.trimIndent()
+
+        val windows = splitNoteWindows(md, windowChars = 800, overlapChars = 100, noteTitle = "Personal Notes")
+        assertEquals(2, windows.size)
+        assertTrue(windows[0].text.startsWith("Title: Personal Notes | Section: Family Info > Birthdays"))
+        assertTrue(windows[1].text.startsWith("Title: Personal Notes | Section: Family Info > Travel Plans"))
+        windows.forEach { assertTrue(it.text.length <= 800) }
+    }
+
+    @Test
+    fun `tiny markdown sections merge into adjacent windows`() {
+        val md = """
+            ## Short A
+            Tiny line A.
+
+            ## Short B
+            Tiny line B.
+        """.trimIndent()
+
+        val windows = splitNoteWindows(md, windowChars = 1000, overlapChars = 100, minSectionChars = 350)
+        assertEquals(1, windows.size)
+        assertTrue(windows[0].text.contains("Tiny line A."))
+        assertTrue(windows[0].text.contains("Tiny line B."))
+    }
 }

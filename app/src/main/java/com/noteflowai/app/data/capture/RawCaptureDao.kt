@@ -38,4 +38,7 @@ interface RawCaptureDao {
 
     @Query("DELETE FROM raw_captures WHERE sourceId = :sourceId")
     suspend fun deleteBySourceId(sourceId: String)
+
+    @Query("DELETE FROM raw_captures")
+    suspend fun clearAll()
 }

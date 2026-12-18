@@ -830,27 +830,32 @@ class NllbTranslationManager(private val context: Context) {
             readTimeoutMs = 0
         )
 
-        val responseCode = conn.responseCode
-        if (responseCode != HttpURLConnection.HTTP_OK) {
+        val code_unused = conn.responseCode
+        if (code_unused != HttpURLConnection.HTTP_OK) {
             conn.disconnect()
-            throw Exception("HTTP $responseCode downloading $urlString")
+            throw Exception("HTTP $code_unused downloading $urlString")
         }
 
-        val input = conn.inputStream
-        val output = FileOutputStream(targetFile)
+        var input: java.io.InputStream? = null
+        var output: FileOutputStream? = null
         val buffer = ByteArray(8192)
         var read: Int
         var total = 0L
 
-        while (input.read(buffer).also { read = it } != -1) {
-            output.write(buffer, 0, read)
-            total += read
-            onBytes(total)
+        try {
+            input = conn.inputStream
+            output = FileOutputStream(targetFile)
+            while (input.read(buffer).also { read = it } != -1) {
+                output.write(buffer, 0, read)
+                total += read
+                onBytes(total)
+            }
+            output.flush()
+        } finally {
+            try { output?.close() } catch (_: Exception) {}
+            try { input?.close() } catch (_: Exception) {}
+            conn.disconnect()
         }
-
-        output.close()
-        input.close()
-        conn.disconnect()
 
         if (expectedSize > 0 && total != expectedSize) {
             throw Exception("Incomplete download for ${targetFile.name}: $total/$expectedSize bytes")

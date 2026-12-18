@@ -5,33 +5,184 @@ import kotlin.math.sqrt
 /**
  * Query-time windowing for long-note offline reading.
  *
- * Splits one note's text into fixed ~600-token windows (2400 chars at 4
- * chars/token) with ~80-token overlap (320 chars), packed on paragraph
- * boundaries with word-boundary fallback. Pure JVM — directly unit-testable.
+ * Supports hybrid section-aware chunking (Markdown headings first, merging tiny
+ * sections, sliding-window splitting only oversized sections) with optional note
+ * title & section breadcrumb injection so truncating on-device embedders never
+ * lose document context. Pure JVM — directly unit-testable.
  *
  * Windows are ranked by cosine against the query embedding by [rankWindows];
  * callers embed each window (head+tail recommended — the on-device embedder
  * truncates to 128 tokens) and inject the top windows in document order.
  */
-data class NoteWindow(val text: String, val index: Int, val total: Int)
+data class NoteWindow(
+    val text: String,
+    val index: Int,
+    val total: Int,
+    val sectionTitle: String? = null
+)
+
+private val MARKDOWN_HEADING_REGEX = Regex("^(#{1,6})\\s+(.+?)\\s*$")
+
+private data class RawSection(
+    val headingPath: String?,
+    val body: String
+)
 
 fun splitNoteWindows(
     text: String,
     windowChars: Int = 2400,
-    overlapChars: Int = 320
+    overlapChars: Int = 320,
+    noteTitle: String? = null,
+    sectionAware: Boolean = true,
+    minSectionChars: Int = 350
 ): List<NoteWindow> {
     if (text.isBlank()) return emptyList()
     val trimmed = text.trim()
-    if (trimmed.length <= windowChars) return listOf(NoteWindow(trimmed, 0, 1))
 
-    // Pack paragraphs into windows; split oversized paragraphs on word boundaries.
-    val paragraphs = trimmed.split(Regex("\n\n+")).map { it.trim() }.filter { it.isNotEmpty() }
+    val cleanTitle = noteTitle?.trim()?.takeIf { it.isNotEmpty() }
+    val hasHeadings = sectionAware && trimmed.lineSequence().any { MARKDOWN_HEADING_REGEX.matches(it) }
+
+    if (!hasHeadings) {
+        val header = buildContextHeader(cleanTitle, null)
+        if (header.isEmpty() && trimmed.length <= windowChars) {
+            return listOf(NoteWindow(trimmed, 0, 1))
+        }
+        val chunks = splitWithHeader(trimmed, header, windowChars, overlapChars)
+        return chunks.mapIndexed { i, w -> NoteWindow(w, i, chunks.size, sectionTitle = null) }
+    }
+
+    // 1. Parse into Markdown heading sections with breadcrumb paths ("H1 > H2").
+    val rawSections = parseMarkdownSections(trimmed)
+
+    // 2. Merge tiny sections (< minSectionChars) with adjacent sections when they fit.
+    val mergedSections = mergeTinySections(rawSections, minSectionChars, windowChars)
+
+    // 3. Emit intact sections or sliding-window oversized ones, prepending title/section header.
+    val emitted = mutableListOf<Pair<String?, String>>()
+    for (sec in mergedSections) {
+        val header = buildContextHeader(cleanTitle, sec.headingPath)
+        val chunks = splitWithHeader(sec.body, header, windowChars, overlapChars)
+        for (chunk in chunks) {
+            emitted.add(sec.headingPath to chunk)
+        }
+    }
+
+    return emitted.mapIndexed { i, (secTitle, chunk) ->
+        NoteWindow(text = chunk, index = i, total = emitted.size, sectionTitle = secTitle)
+    }
+}
+
+private fun buildContextHeader(noteTitle: String?, sectionTitle: String?): String {
+    val parts = mutableListOf<String>()
+    if (!noteTitle.isNullOrBlank()) parts.add("Title: $noteTitle")
+    if (!sectionTitle.isNullOrBlank()) parts.add("Section: $sectionTitle")
+    return if (parts.isEmpty()) "" else parts.joinToString(" | ") + "\n"
+}
+
+private fun parseMarkdownSections(text: String): List<RawSection> {
+    val sections = mutableListOf<RawSection>()
+    val headingStack = mutableListOf<Pair<Int, String>>() // (level, title)
+    var currentPath: String? = null
+    val currentBody = StringBuilder()
+
+    fun flush() {
+        val body = currentBody.toString().trim()
+        // Skip heading-only container lines (e.g. `# Parent` immediately followed by `## Child`)
+        // so the parent still contributes to the breadcrumb stack without emitting an empty section.
+        val hasContentBeyondHeading = body.lineSequence().any { line ->
+            val t = line.trim()
+            t.isNotEmpty() && !MARKDOWN_HEADING_REGEX.matches(t)
+        }
+        if (body.isNotEmpty() && hasContentBeyondHeading) {
+            sections.add(RawSection(currentPath, body))
+        }
+        currentBody.setLength(0)
+    }
+
+    for (line in text.lineSequence()) {
+        val match = MARKDOWN_HEADING_REGEX.matchEntire(line)
+        if (match != null) {
+            flush()
+            val level = match.groupValues[1].length
+            val title = match.groupValues[2].trim()
+            while (headingStack.isNotEmpty() && headingStack.last().first >= level) {
+                headingStack.removeAt(headingStack.lastIndex)
+            }
+            headingStack.add(level to title)
+            currentPath = headingStack.joinToString(" > ") { it.second }
+            currentBody.appendLine(line)
+        } else {
+            currentBody.appendLine(line)
+        }
+    }
+    flush()
+    return sections
+}
+
+private fun mergeTinySections(
+    sections: List<RawSection>,
+    minSectionChars: Int,
+    windowChars: Int
+): List<RawSection> {
+    if (sections.size <= 1) return sections
+    val merged = mutableListOf<RawSection>()
+    var i = 0
+    while (i < sections.size) {
+        var cur = sections[i]
+        // Merge forward if current section is tiny and combining fits within windowChars
+        while (cur.body.length < minSectionChars && i + 1 < sections.size) {
+            val next = sections[i + 1]
+            if (cur.body.length + 2 + next.body.length <= windowChars) {
+                val combinedPath = listOfNotNull(cur.headingPath, next.headingPath)
+                    .distinct()
+                    .joinToString(" / ")
+                    .ifBlank { null }
+                cur = RawSection(combinedPath, "${cur.body}\n\n${next.body}")
+                i++
+            } else {
+                break
+            }
+        }
+        // If the very last section is still tiny, try merging backward into previous
+        if (cur.body.length < minSectionChars && merged.isNotEmpty()) {
+            val prev = merged.last()
+            if (prev.body.length + 2 + cur.body.length <= windowChars) {
+                val combinedPath = listOfNotNull(prev.headingPath, cur.headingPath)
+                    .distinct()
+                    .joinToString(" / ")
+                    .ifBlank { null }
+                merged[merged.lastIndex] = RawSection(combinedPath, "${prev.body}\n\n${cur.body}")
+                i++
+                continue
+            }
+        }
+        merged.add(cur)
+        i++
+    }
+    return merged
+}
+
+private fun splitWithHeader(
+    text: String,
+    header: String,
+    windowChars: Int,
+    overlapChars: Int
+): List<String> {
+    val effectiveHeader = if (header.length >= windowChars / 2) "" else header
+    val bodyBudget = (windowChars - effectiveHeader.length).coerceAtLeast(1)
+    val effectiveOverlap = overlapChars.coerceAtMost((bodyBudget / 3).coerceAtLeast(0))
+
+    if (text.length <= bodyBudget) {
+        return listOf((effectiveHeader + text).trim())
+    }
+
+    val paragraphs = text.split(Regex("\n\n+")).map { it.trim() }.filter { it.isNotEmpty() }
     val pieces = mutableListOf<String>()
     for (para in paragraphs) {
         var rest = para
-        while (rest.length > windowChars) {
-            val cut = rest.lastIndexOf(' ', windowChars).takeIf { it > windowChars / 2 }
-                ?: windowChars
+        while (rest.length > bodyBudget) {
+            val cut = rest.lastIndexOf(' ', bodyBudget).takeIf { it > bodyBudget / 2 }
+                ?: bodyBudget
             pieces.add(rest.substring(0, cut).trim())
             rest = rest.substring(cut).trim()
         }
@@ -41,10 +192,9 @@ fun splitNoteWindows(
     val windows = mutableListOf<String>()
     var current = StringBuilder()
     for (piece in pieces) {
-        if (current.isNotEmpty() && current.length + 2 + piece.length > windowChars) {
-            windows.add(current.toString())
-            // Overlap: tail of the emitted window, word-boundary adjusted.
-            val tail = current.takeLast(overlapChars)
+        if (current.isNotEmpty() && current.length + 2 + piece.length > bodyBudget) {
+            windows.add((effectiveHeader + current.toString()).trim())
+            val tail = if (effectiveOverlap > 0) current.takeLast(effectiveOverlap) else ""
             val overlapStart = tail.indexOf(' ').takeIf { it >= 0 }?.plus(1) ?: 0
             current = StringBuilder(tail.substring(overlapStart))
             if (current.isNotEmpty()) current.append("\n\n")
@@ -53,9 +203,8 @@ fun splitNoteWindows(
         }
         current.append(piece)
     }
-    if (current.isNotBlank()) windows.add(current.toString().trim())
-
-    return windows.mapIndexed { i, w -> NoteWindow(w, i, windows.size) }
+    if (current.isNotBlank()) windows.add((effectiveHeader + current.toString()).trim())
+    return windows
 }
 
 /** Cosine similarity over raw float vectors (embeddings are L2-normalized). */

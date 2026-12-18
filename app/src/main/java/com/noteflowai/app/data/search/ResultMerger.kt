@@ -25,7 +25,9 @@ class ResultMerger(
     suspend fun expandAndRank(
         results: List<RetrievalResult>,
         plan: QueryPlan,
-        rawQuery: String? = null
+        rawQuery: String? = null,
+        maxResults: Int = FINAL_CONTEXT_LIMIT,
+        rerankerMaxCandidates: Int? = null
     ): List<RetrievalResult> {
         if (results.isEmpty()) return emptyList()
 
@@ -45,13 +47,18 @@ class ResultMerger(
         ) {
             try {
                 Log.d(TAG, "Applying GTE Multilingual Reranker on ${deduped.size} candidate passages...")
-                gteRerankerManager.rerank(rawQuery, deduped, topK = FINAL_CONTEXT_LIMIT)
+                gteRerankerManager.rerank(
+                    query = rawQuery,
+                    candidates = deduped,
+                    topK = maxResults,
+                    maxCandidatesOverride = rerankerMaxCandidates
+                )
             } catch (e: Exception) {
                 Log.w(TAG, "GTE Reranker failed, falling back to heuristic ranking: ${e.message}")
-                deduped.take(FINAL_CONTEXT_LIMIT)
+                deduped.take(maxResults)
             }
         } else {
-            deduped.take(FINAL_CONTEXT_LIMIT)
+            deduped.take(maxResults)
         }
 
         return finalRanked

@@ -29,10 +29,30 @@ class ConversationQueryBuilder(
             "he", "she", "his", "her", "its", "their", "him"
         )
 
+        /** Personal pronouns that almost always refer back to a prior person/entity across topic turns. */
+        private val PERSONAL_PRONOUNS = setOf(
+            "he", "she", "his", "her", "him", "they", "them", "their"
+        )
+
+        /** Generic follow-up nouns/verbs that do not signal a brand-new standalone topic. */
+        private val GENERIC_FOLLOWUP_TOKENS = setOf(
+            "differences", "difference", "similarities", "similarity", "compare", "comparison",
+            "detail", "details", "info", "information", "summary", "summarize", "explain",
+            "explanation", "elaborate", "continue", "more", "example", "examples",
+            "reason", "reasons", "mean", "meaning", "work", "works", "happen", "happens"
+        )
+
         /** Words indicating the user wants to continue or expand on something. */
         private val CONTINUATION_MARKERS = setOf(
             "more", "continue", "elaborate", "explain", "tell me",
             "what about", "how about", "and", "also", "then"
+        )
+
+        private val REFUSAL_PREFIXES = listOf(
+            "based on your notes, i don't have information",
+            "based on your notes, i do not have information",
+            "i don't have information about",
+            "no relevant notes"
         )
 
         /** Temporal reference patterns. */
@@ -69,6 +89,11 @@ class ConversationQueryBuilder(
 
         if (lastUserMsg.isBlank()) return ""
 
+        val primaryTokens = searchIndex.tokenize(lastUserMsg)
+        if (isTopicShift(lastUserMsg, recentMessages)) {
+            return primaryTokens.take(MAX_QUERY_TOKENS).joinToString(" ")
+        }
+
         // Check for pronouns in the last message — resolve from prior context
         val resolvedQuery = resolvePronouns(lastUserMsg, recentMessages)
 
@@ -79,13 +104,13 @@ class ConversationQueryBuilder(
         // A pure continuation ("tell me more") tokenizes to nothing — fall
         // back to the conversation topic instead of returning "" (which made
         // follow-ups silently retrieve nothing).
-        val primaryTokens = searchIndex.tokenize(resolvedQuery)
-        if (primaryTokens.isEmpty()) {
+        val resolvedTokens = searchIndex.tokenize(resolvedQuery)
+        if (resolvedTokens.isEmpty()) {
             return contextKeywords.take(MAX_QUERY_TOKENS).joinToString(" ")
         }
-        val contextTokens = contextKeywords.filter { it !in primaryTokens }
+        val contextTokens = contextKeywords.filter { it !in resolvedTokens }
 
-        val combined = (primaryTokens + contextTokens).distinct().take(MAX_QUERY_TOKENS)
+        val combined = (resolvedTokens + contextTokens).distinct().take(MAX_QUERY_TOKENS)
         return combined.joinToString(" ")
     }
 
@@ -100,6 +125,10 @@ class ConversationQueryBuilder(
         val lastUserMsg = recentMessages.lastOrNull { it.role == "user" }?.content ?: ""
 
         if (lastUserMsg.isBlank()) return ""
+
+        if (isTopicShift(lastUserMsg, recentMessages)) {
+            return lastUserMsg
+        }
 
         val resolvedQuery = resolvePronouns(lastUserMsg, recentMessages)
         val contextKeywords = extractContextKeywords(recentMessages)
@@ -128,6 +157,37 @@ class ConversationQueryBuilder(
      * - Temporal references ("yesterday's approach" → expands time context)
      * - Named entity tracking from prior assistant responses
      */
+    private fun isRefusalTurn(turn: ChatTurn): Boolean {
+        if (turn.role != "assistant") return false
+        val lower = turn.content.lowercase(java.util.Locale.ROOT)
+        return REFUSAL_PREFIXES.any { lower.contains(it) }
+    }
+
+    /**
+     * Detects when the latest user message introduces a genuinely new subject rather than
+     * continuing or asking a generic attribute of the prior turns (e.g. "what about smoking?"
+     * right after ADHD/Autism turns). Keeps prior context when personal pronouns ("he",
+     * "she", "his", "her") or generic follow-up phrases ("what are the differences?") appear.
+     */
+    private fun isTopicShift(lastMessage: String, recentMessages: List<ChatTurn>): Boolean {
+        val lastIdx = recentMessages.indexOfLast { it.role == "user" }
+        if (lastIdx <= 0) return false
+
+        val lastTokens = searchIndex.tokenize(lastMessage)
+        val specificTokens = lastTokens.filter { it !in GENERIC_FOLLOWUP_TOKENS && it !in PRONOUNS }
+        if (specificTokens.isEmpty()) return false
+
+        val rawWords = lastMessage.lowercase(java.util.Locale.ROOT)
+            .replace(Regex("[^a-z0-9\\s]"), " ")
+            .split(Regex("\\s+"))
+        if (rawWords.any { it in PERSONAL_PRONOUNS }) return false
+
+        val priorMessages = recentMessages.take(lastIdx).filterNot { isRefusalTurn(it) }
+        if (priorMessages.isEmpty()) return false
+        val priorTokens = priorMessages.flatMap { searchIndex.tokenize(it.content) }.toSet()
+        return specificTokens.none { it in priorTokens }
+    }
+
     private fun resolvePronouns(lastMessage: String, messages: List<ChatTurn>): String {
         val tokens = searchIndex.tokenize(lastMessage)
         val lowerMessage = lastMessage.lowercase(java.util.Locale.ROOT)
@@ -138,10 +198,12 @@ class ConversationQueryBuilder(
         // Find the previous assistant message for context extraction.
         // Index-based (not value equality): duplicate assistant texts are
         // equal as data classes, and the old predicate skipped ALL of them
-        // instead of just the trailing message.
+        // instead of just the trailing message. Skip prior refusal turns.
         val lastIndex = messages.lastIndex
         val previousAssistant = messages
-            .filterIndexed { index, turn -> turn.role == "assistant" && index != lastIndex }
+            .filterIndexed { index, turn ->
+                turn.role == "assistant" && index != lastIndex && !isRefusalTurn(turn)
+            }
             .lastOrNull()
 
         val resolutions = mutableListOf<String>()
@@ -302,8 +364,8 @@ class ConversationQueryBuilder(
             }
         }
 
-        // Also extract from assistant responses (they often contain keywords too)
-        val assistantMessages = messages.filter { it.role == "assistant" }
+        // Also extract from non-refusal assistant responses (they often contain keywords too)
+        val assistantMessages = messages.filter { it.role == "assistant" && !isRefusalTurn(it) }
         for ((index, msg) in assistantMessages.withIndex()) {
             val tokens = searchIndex.tokenize(msg.content)
             val weight = index + 1  // lower weight than user messages
