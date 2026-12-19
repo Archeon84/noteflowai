@@ -87,6 +87,12 @@ fun ChangeAnalysisScreen(
                 .fillMaxSize()
                 .padding(16.dp)
         ) {
+            Text(
+                text = stringResource(R.string.change_analysis_intro),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                modifier = Modifier.padding(bottom = 12.dp)
+            )
             // Topic input
             OutlinedTextField(
                 value = topic,
@@ -217,7 +223,7 @@ fun ChangeAnalysisScreen(
                                     )
                                     AssistChip(
                                         onClick = {},
-                                        label = { Text(entry.changeType.replace("_", " "), style = MaterialTheme.typography.labelSmall) },
+                                        label = { Text(getChangeTypeLabel(entry.changeType), style = MaterialTheme.typography.labelSmall) },
                                         colors = AssistChipDefaults.assistChipColors(
                                             containerColor = getChangeTypeColor(entry.changeType).copy(alpha = 0.15f)
                                         )
@@ -304,6 +310,21 @@ fun ChangeAnalysisScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun getChangeTypeLabel(changeType: String): String {
+    return when (changeType) {
+        "INITIAL_VIEW" -> stringResource(R.string.change_type_initial)
+        "CONCERN" -> stringResource(R.string.change_type_concern)
+        "CLARIFICATION" -> stringResource(R.string.change_type_clarification)
+        "NEW_DECISION" -> stringResource(R.string.change_type_new_decision)
+        "POSSIBLE_CHANGE" -> stringResource(R.string.change_type_possible_change)
+        "DIRECT_REVERSAL" -> stringResource(R.string.change_type_reversal)
+        "DEADLINE_CHANGE" -> stringResource(R.string.change_type_deadline)
+        "STATUS_CHANGE" -> stringResource(R.string.change_type_status)
+        else -> changeType.replace("_", " ").lowercase().replaceFirstChar { it.uppercase() }
     }
 }
 

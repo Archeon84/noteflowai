@@ -148,12 +148,20 @@ class EntityRepository private constructor(
     }
 
     suspend fun confirm(entityId: String) = withContext(Dispatchers.IO) {
-        val entity = entityDao.getById(entityId) ?: return@withContext
-        entityDao.update(entity.copy(
-            confirmation = ConfirmationState.CONFIRMED,
-            userConfirmed = true,
-            updatedAt = System.currentTimeMillis()
-        ))
+        db.withTransaction {
+            val now = System.currentTimeMillis()
+            val entity = entityDao.getById(entityId) ?: return@withTransaction
+            entityDao.update(entity.copy(
+                confirmation = ConfirmationState.CONFIRMED,
+                userConfirmed = true,
+                updatedAt = now
+            ))
+            reviewDao.resolvePendingByReferencedObject(
+                entityId,
+                com.noteflowai.app.data.memory.model.ReviewItemStatus.ACCEPTED,
+                now
+            )
+        }
     }
 
     /**
@@ -163,12 +171,20 @@ class EntityRepository private constructor(
      * never surface in results).
      */
     suspend fun reject(entityId: String) = withContext(Dispatchers.IO) {
-        val entity = entityDao.getById(entityId) ?: return@withContext
-        entityDao.update(entity.copy(
-            confirmation = ConfirmationState.REJECTED,
-            userConfirmed = false,
-            updatedAt = System.currentTimeMillis()
-        ))
+        db.withTransaction {
+            val now = System.currentTimeMillis()
+            val entity = entityDao.getById(entityId) ?: return@withTransaction
+            entityDao.update(entity.copy(
+                confirmation = ConfirmationState.REJECTED,
+                userConfirmed = false,
+                updatedAt = now
+            ))
+            reviewDao.resolvePendingByReferencedObject(
+                entityId,
+                com.noteflowai.app.data.memory.model.ReviewItemStatus.IGNORED,
+                now
+            )
+        }
     }
 
     /**

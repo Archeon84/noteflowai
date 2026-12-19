@@ -14,9 +14,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -101,7 +100,7 @@ fun EvaluationScreen(
             IconButton(onClick = {
                 scope.launch { load() }
             }) {
-                Icon(Icons.Default.Info, contentDescription = stringResource(R.string.evaluation_refresh))
+                Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.evaluation_refresh))
             }
         }
     ) { padding ->
@@ -190,6 +189,14 @@ fun EvaluationScreen(
                         .padding(horizontal = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    item {
+                        Text(
+                            text = stringResource(R.string.evaluation_intro),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
                     item { PipelineHealthCard(s) }
                     item { CitationValidityCard(s) }
                     item { ExtractionPrecisionCard(s) }
@@ -315,7 +322,15 @@ private fun CitationValidityCard(s: EvaluationStatsService.EvaluationSnapshot) {
                 s.citationByLocationType.entries.sortedByDescending { it.value }
             }
             sortedCitations.forEach { (location, count) ->
-                MetricRow(location.replace("_", " ").lowercase(locale), count.toString())
+                val friendlyLocation = when (location.uppercase(locale)) {
+                    "NOTE", "NOTE_BLOCK" -> "Notes"
+                    "RECORDING", "AUDIO", "TRANSCRIPT", "AUDIO_TRANSCRIPT" -> "Voice recordings"
+                    "DOCUMENT", "PDF", "DOCUMENT_PAGE" -> "Documents"
+                    "YOUTUBE", "YOUTUBE_TRANSCRIPT" -> "YouTube videos"
+                    "OCR", "SCAN" -> "Scanned text"
+                    else -> location.replace("_", " ").lowercase(locale).replaceFirstChar { it.uppercase() }
+                }
+                MetricRow(friendlyLocation, count.toString())
             }
         }
     }

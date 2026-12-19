@@ -6,6 +6,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -14,7 +15,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.noteflowai.app.R
 import com.noteflowai.app.data.memory.model.*
@@ -24,8 +27,10 @@ import com.noteflowai.app.data.memory.repository.EntityRepository
 import com.noteflowai.app.data.memory.repository.MemoryRepository
 import com.noteflowai.app.data.memory.repository.MemoryReviewRepository
 import com.noteflowai.app.data.noteDisplayTitle
-import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * Memory Inbox screen with tabs for reviewing extracted memories.
@@ -59,6 +64,12 @@ fun MemoryInboxScreen(
         modifier = modifier
     ) { padding ->
         Column(modifier = Modifier.padding(padding)) {
+            Text(
+                text = stringResource(R.string.inbox_subtitle),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+            )
             PrimaryScrollableTabRow(
                 selectedTabIndex = selectedTab,
                 edgePadding = com.noteflowai.app.ui.theme.AppSpacing.lg
@@ -73,7 +84,7 @@ fun MemoryInboxScreen(
             }
 
             when (selectedTab) {
-                0 -> AllReviewItemsTab(reviewRepository)
+                0 -> AllReviewItemsTab(reviewRepository, onOpenNote)
                 1 -> DecisionsTab(decisionRepository, onOpenNote)
                 2 -> CommitmentsTab(commitmentRepository, onOpenNote)
                 3 -> QuestionsTab(memoryRepository, onOpenNote)
@@ -84,35 +95,52 @@ fun MemoryInboxScreen(
 }
 
 @Composable
-private fun AllReviewItemsTab(reviewRepository: MemoryReviewRepository) {
-    var pendingItems by remember { mutableStateOf<List<MemoryReviewItem>>(emptyList()) }
+private fun AllReviewItemsTab(
+    reviewRepository: MemoryReviewRepository,
+    onOpenNote: (String) -> Unit
+) {
+    var pendingItems by remember { mutableStateOf<List<MemoryReviewRepository.ResolvedReviewItem>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(true) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(Unit) {
-        pendingItems = reviewRepository.getPending()
+    suspend fun reload() {
+        pendingItems = reviewRepository.getPendingWithDetails()
     }
 
-    if (pendingItems.isEmpty()) {
-        EmptyInboxState("No pending items to review")
+    LaunchedEffect(Unit) {
+        try {
+            reload()
+        } finally {
+            isLoading = false
+        }
+    }
+
+    if (isLoading) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator()
+        }
+    } else if (pendingItems.isEmpty()) {
+        EmptyInboxState(stringResource(R.string.inbox_empty_all))
     } else {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            items(pendingItems, key = { it.id }) { item ->
+            items(pendingItems, key = { it.item.id }) { resolved ->
                 ReviewItemCard(
-                    item = item,
+                    resolved = resolved,
+                    onOpenNote = onOpenNote,
                     onAccept = {
                         scope.launch {
-                            reviewRepository.accept(item.id)
-                            pendingItems = reviewRepository.getPending()
+                            reviewRepository.accept(resolved.item.id)
+                            reload()
                         }
                     },
                     onIgnore = {
                         scope.launch {
-                            reviewRepository.ignore(item.id)
-                            pendingItems = reviewRepository.getPending()
+                            reviewRepository.ignore(resolved.item.id)
+                            reload()
                         }
                     }
                 )
@@ -126,31 +154,78 @@ private fun DecisionsTab(
     decisionRepository: DecisionRepository,
     onOpenNote: (String) -> Unit
 ) {
-    var decisions by remember { mutableStateOf<List<Decision>>(emptyList()) }
+    var pendingDecisions by remember { mutableStateOf<List<Decision>>(emptyList()) }
+    var activeDecisions by remember { mutableStateOf<List<Decision>>(emptyList()) }
     var sourceSegments by remember { mutableStateOf<Map<String, SourceSegment>>(emptyMap()) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(Unit) {
-        val loaded = decisionRepository.getActive()
-        decisions = loaded
-        val segmentIds = loaded.map { it.sourceSegmentId }
+    suspend fun reload() {
+        val pending = decisionRepository.getByStatus(DecisionStatus.DETECTED)
+        val active = decisionRepository.getActive()
+        pendingDecisions = pending
+        activeDecisions = active
+        val segmentIds = (pending + active).map { it.sourceSegmentId }.distinct()
         sourceSegments = decisionRepository.getSourceSegments(segmentIds)
     }
 
-    if (decisions.isEmpty()) {
-        EmptyInboxState("No decisions yet")
+    LaunchedEffect(Unit) {
+        reload()
+    }
+
+    if (pendingDecisions.isEmpty() && activeDecisions.isEmpty()) {
+        EmptyInboxState(stringResource(R.string.inbox_empty_decisions))
     } else {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(decisions, key = { it.id }) { decision ->
-                DecisionCard(
-                    decision = decision,
-                    sourceSegment = sourceSegments[decision.sourceSegmentId],
-                    onOpenNote = onOpenNote
-                )
+            if (pendingDecisions.isNotEmpty()) {
+                item(key = "header_pending_decisions") {
+                    Text(
+                        text = stringResource(R.string.inbox_section_needs_review),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                items(pendingDecisions, key = { "pending_${it.id}" }) { decision ->
+                    DecisionCard(
+                        decision = decision,
+                        sourceSegment = sourceSegments[decision.sourceSegmentId],
+                        onOpenNote = onOpenNote,
+                        onConfirm = {
+                            scope.launch {
+                                decisionRepository.confirmDecision(decision.id)
+                                reload()
+                            }
+                        },
+                        onDismiss = {
+                            scope.launch {
+                                decisionRepository.markReversed(decision.id)
+                                reload()
+                            }
+                        }
+                    )
+                }
+            }
+            if (activeDecisions.isNotEmpty()) {
+                item(key = "header_active_decisions") {
+                    Text(
+                        text = stringResource(R.string.inbox_section_confirmed),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                        modifier = Modifier.padding(top = if (pendingDecisions.isNotEmpty()) 8.dp else 0.dp)
+                    )
+                }
+                items(activeDecisions, key = { "active_${it.id}" }) { decision ->
+                    DecisionCard(
+                        decision = decision,
+                        sourceSegment = sourceSegments[decision.sourceSegmentId],
+                        onOpenNote = onOpenNote
+                    )
+                }
             }
         }
     }
@@ -161,30 +236,78 @@ private fun CommitmentsTab(
     commitmentRepository: CommitmentRepository,
     onOpenNote: (String) -> Unit
 ) {
-    var commitments by remember { mutableStateOf<List<Commitment>>(emptyList()) }
+    var pendingCommitments by remember { mutableStateOf<List<Commitment>>(emptyList()) }
+    var activeCommitments by remember { mutableStateOf<List<Commitment>>(emptyList()) }
     var sourceSegments by remember { mutableStateOf<Map<String, SourceSegment>>(emptyMap()) }
+    val scope = rememberCoroutineScope()
 
-    LaunchedEffect(Unit) {
-        val loaded = commitmentRepository.getActive()
-        commitments = loaded
-        val segmentIds = loaded.map { it.sourceSegmentId }
+    suspend fun reload() {
+        val pending = commitmentRepository.getByStatus(CommitmentStatus.DETECTED)
+        val active = commitmentRepository.getActive()
+        pendingCommitments = pending
+        activeCommitments = active
+        val segmentIds = (pending + active).map { it.sourceSegmentId }.distinct()
         sourceSegments = commitmentRepository.getSourceSegments(segmentIds)
     }
 
-    if (commitments.isEmpty()) {
-        EmptyInboxState("No commitments yet")
+    LaunchedEffect(Unit) {
+        reload()
+    }
+
+    if (pendingCommitments.isEmpty() && activeCommitments.isEmpty()) {
+        EmptyInboxState(stringResource(R.string.inbox_empty_commitments))
     } else {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(commitments, key = { it.id }) { commitment ->
-                CommitmentCard(
-                    commitment = commitment,
-                    sourceSegment = sourceSegments[commitment.sourceSegmentId],
-                    onOpenNote = onOpenNote
-                )
+            if (pendingCommitments.isNotEmpty()) {
+                item(key = "header_pending_commitments") {
+                    Text(
+                        text = stringResource(R.string.inbox_section_needs_review),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                items(pendingCommitments, key = { "pending_${it.id}" }) { commitment ->
+                    CommitmentCard(
+                        commitment = commitment,
+                        sourceSegment = sourceSegments[commitment.sourceSegmentId],
+                        onOpenNote = onOpenNote,
+                        onConfirm = {
+                            scope.launch {
+                                commitmentRepository.confirmCommitment(commitment.id)
+                                reload()
+                            }
+                        },
+                        onDismiss = {
+                            scope.launch {
+                                commitmentRepository.cancelCommitment(commitment.id)
+                                reload()
+                            }
+                        }
+                    )
+                }
+            }
+            if (activeCommitments.isNotEmpty()) {
+                item(key = "header_active_commitments") {
+                    Text(
+                        text = stringResource(R.string.inbox_section_confirmed),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                        modifier = Modifier.padding(top = if (pendingCommitments.isNotEmpty()) 8.dp else 0.dp)
+                    )
+                }
+                items(activeCommitments, key = { "active_${it.id}" }) { commitment ->
+                    CommitmentCard(
+                        commitment = commitment,
+                        sourceSegment = sourceSegments[commitment.sourceSegmentId],
+                        onOpenNote = onOpenNote
+                    )
+                }
             }
         }
     }
@@ -359,7 +482,7 @@ private fun EntityTypeHeader(type: EntityType, count: Int) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text = type.name,
+            text = entityTypeLabel(type),
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.primary
@@ -396,7 +519,7 @@ private fun EntityRow(
             ) {
                 AssistChip(
                     onClick = {},
-                    label = { Text(entity.type.name) },
+                    label = { Text(entityTypeLabel(entity.type)) },
                     leadingIcon = {
                         Icon(
                             EntityTypeIcon(entity.type),
@@ -417,16 +540,12 @@ private fun EntityRow(
                 fontWeight = FontWeight.Medium
             )
 
-            if (entity.confidence > 0f) {
+            if (entity.confidence > 0f && entity.confirmation == ConfirmationState.SUGGESTED) {
                 Spacer(modifier = Modifier.height(4.dp))
-                LinearProgressIndicator(
-                    progress = { entity.confidence },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(MaterialTheme.shapes.small),
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.surfaceVariant
+                Text(
+                    text = stringResource(R.string.entity_confidence_percent, (entity.confidence * 100).toInt()),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                 )
             }
 
@@ -556,20 +675,16 @@ private fun EntityDetailView(
                         }
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = entity.type.name,
+                            text = entityTypeLabel(entity.type),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
                         )
                         if (entity.confidence > 0f) {
                             Spacer(modifier = Modifier.height(4.dp))
-                            LinearProgressIndicator(
-                                progress = { entity.confidence },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(4.dp)
-                                    .clip(MaterialTheme.shapes.small),
-                                color = MaterialTheme.colorScheme.primary,
-                                trackColor = MaterialTheme.colorScheme.surfaceVariant
+                            Text(
+                                text = stringResource(R.string.entity_confidence_percent, (entity.confidence * 100).toInt()),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                             )
                         }
                         Spacer(modifier = Modifier.height(12.dp))
@@ -938,7 +1053,7 @@ private fun MergeEntityDialog(
                         items(others, key = { it.id }) { other ->
                             ListItem(
                                 headlineContent = { Text(other.canonicalName) },
-                                supportingContent = { Text(other.type.name) },
+                                supportingContent = { Text(entityTypeLabel(other.type)) },
                                 modifier = Modifier.clickable {
                                     scope.launch {
                                         entityRepository.merge(targetId = other.id, sourceId = entity.id)
@@ -989,12 +1104,12 @@ private fun SplitEntityDialog(
                 var typeMenuOpen by remember { mutableStateOf(false) }
                 Box {
                     OutlinedButton(onClick = { typeMenuOpen = true }) {
-                        Text(typeInput.name)
+                        Text(entityTypeLabel(typeInput))
                     }
                     DropdownMenu(expanded = typeMenuOpen, onDismissRequest = { typeMenuOpen = false }) {
                         EntityType.entries.forEach { type ->
                             DropdownMenuItem(
-                                text = { Text(type.name) },
+                                text = { Text(entityTypeLabel(type)) },
                                 onClick = {
                                     typeInput = type
                                     typeMenuOpen = false
@@ -1109,11 +1224,66 @@ private fun EmptyInboxState(message: String) {
 }
 
 @Composable
+private fun entityTypeLabel(type: EntityType): String = stringResource(
+    when (type) {
+        EntityType.PERSON -> R.string.entity_type_person
+        EntityType.PROJECT -> R.string.entity_type_project
+        EntityType.COMPANY -> R.string.entity_type_company
+        EntityType.PLACE -> R.string.entity_type_place
+        EntityType.TOPIC -> R.string.entity_type_topic
+        EntityType.PRODUCT -> R.string.entity_type_product
+        EntityType.ORGANIZATION -> R.string.entity_type_organization
+        EntityType.UNKNOWN -> R.string.entity_type_unknown
+    }
+)
+
+@Composable
+private fun decisionStatusLabel(status: DecisionStatus): String = stringResource(
+    when (status) {
+        DecisionStatus.DETECTED -> R.string.decision_timeline_filter_detected
+        DecisionStatus.CONFIRMED -> R.string.decision_timeline_filter_confirmed
+        DecisionStatus.ACTIVE -> R.string.decision_timeline_filter_active
+        DecisionStatus.REVERSED -> R.string.decision_timeline_filter_reversed
+        DecisionStatus.SUPERSEDED -> R.string.decision_timeline_filter_superseded
+        DecisionStatus.COMPLETED -> R.string.decision_timeline_filter_completed
+        DecisionStatus.UNCERTAIN -> R.string.decision_timeline_filter_uncertain
+    }
+)
+
+@Composable
+private fun commitmentStatusLabel(status: CommitmentStatus): String = stringResource(
+    when (status) {
+        CommitmentStatus.DETECTED -> R.string.commitment_dashboard_tab_needs_review
+        CommitmentStatus.CONFIRMED -> R.string.entity_confirmed
+        CommitmentStatus.ACTIVE -> R.string.commitment_dashboard_tab_active
+        CommitmentStatus.COMPLETED -> R.string.commitment_dashboard_tab_completed
+        CommitmentStatus.CANCELLED -> R.string.commitment_dashboard_tab_cancelled
+        CommitmentStatus.OVERDUE -> R.string.commitment_dashboard_tab_overdue
+        CommitmentStatus.UNCERTAIN -> R.string.commitment_status_uncertain
+    }
+)
+
+@Composable
+private fun reviewTypeLabel(type: ReviewItemType): String = stringResource(
+    when (type) {
+        ReviewItemType.DECISION -> R.string.inbox_type_decision
+        ReviewItemType.COMMITMENT -> R.string.inbox_type_commitment
+        ReviewItemType.QUESTION -> R.string.inbox_type_question
+        ReviewItemType.ENTITY -> R.string.inbox_type_entity
+        ReviewItemType.CONFLICT -> R.string.inbox_type_conflict
+    }
+)
+
+@Composable
 private fun ReviewItemCard(
-    item: MemoryReviewItem,
+    resolved: MemoryReviewRepository.ResolvedReviewItem,
+    onOpenNote: (String) -> Unit,
     onAccept: () -> Unit,
     onIgnore: () -> Unit
 ) {
+    val item = resolved.item
+    val dateFormat = remember { SimpleDateFormat("MMM d, yyyy", Locale.getDefault()) }
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
@@ -1128,7 +1298,7 @@ private fun ReviewItemCard(
             ) {
                 AssistChip(
                     onClick = {},
-                    label = { Text(item.type.name) },
+                    label = { Text(reviewTypeLabel(item.type)) },
                     leadingIcon = {
                         Icon(
                             when (item.type) {
@@ -1152,10 +1322,123 @@ private fun ReviewItemCard(
 
             Spacer(modifier = Modifier.height(8.dp))
 
+            val mainText = when {
+                resolved.isMissingTarget || resolved.headline.isNullOrBlank() ->
+                    stringResource(R.string.inbox_missing_target)
+                item.type == ReviewItemType.CONFLICT -> when (resolved.headline) {
+                    "DECISION_CONFLICT" -> stringResource(R.string.conflict_type_decision)
+                    "DEADLINE_CONFLICT" -> stringResource(R.string.conflict_type_deadline)
+                    "STATUS_CONFLICT" -> stringResource(R.string.conflict_type_status)
+                    "DATE_CONFLICT" -> stringResource(R.string.conflict_type_date)
+                    else -> stringResource(R.string.conflict_type_generic)
+                }
+                else -> resolved.headline
+            }
             Text(
-                text = item.reason,
-                style = MaterialTheme.typography.bodyMedium
+                text = mainText,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
             )
+
+            resolved.ownerText?.takeIf { it.isNotBlank() }?.let { owner ->
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = stringResource(R.string.inbox_owner_prefix, owner),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f)
+                )
+            }
+
+            resolved.dueAt?.let { due ->
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = stringResource(R.string.inbox_due_prefix, dateFormat.format(Date(due))),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f)
+                )
+            }
+
+            resolved.eventDate?.let { date ->
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = stringResource(R.string.inbox_date_prefix, dateFormat.format(Date(date))),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f)
+                )
+            }
+
+            resolved.detail?.takeIf { it.isNotBlank() }?.let { detail ->
+                Spacer(modifier = Modifier.height(4.dp))
+                val detailText = if (item.type == ReviewItemType.DECISION) {
+                    stringResource(R.string.inbox_reason_prefix, detail)
+                } else if (item.type == ReviewItemType.ENTITY) {
+                    val parsedType = runCatching { EntityType.valueOf(detail) }.getOrNull()
+                    if (parsedType != null) entityTypeLabel(parsedType) else detail
+                } else {
+                    detail
+                }
+                Text(
+                    text = detailText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                )
+            }
+
+            if (!resolved.sourceExcerpt.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Text(
+                            text = stringResource(R.string.inbox_from_note_quote),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        val excerpt = resolved.sourceExcerpt.trim()
+                        Text(
+                            text = "“${excerpt.take(180)}${if (excerpt.length > 180) "…" else ""}”",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontStyle = FontStyle.Italic,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            if (!resolved.sourceNoteId.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                AssistChip(
+                    onClick = { onOpenNote(resolved.sourceNoteId) },
+                    label = {
+                        Text(
+                            text = resolved.sourceNoteId.noteDisplayTitle(),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Default.Description,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                )
+            }
+
+            if (item.reason.isNotBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = item.reason,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                )
+            }
 
             Spacer(modifier = Modifier.height(12.dp))
 
@@ -1180,7 +1463,9 @@ private fun ReviewItemCard(
 private fun DecisionCard(
     decision: Decision,
     sourceSegment: SourceSegment? = null,
-    onOpenNote: ((String) -> Unit)? = null
+    onOpenNote: ((String) -> Unit)? = null,
+    onConfirm: (() -> Unit)? = null,
+    onDismiss: (() -> Unit)? = null
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -1200,7 +1485,7 @@ private fun DecisionCard(
                     leadingIcon = { Icon(Icons.Default.Gavel, contentDescription = null, modifier = Modifier.size(16.dp)) }
                 )
                 Text(
-                    text = decision.status.name,
+                    text = decisionStatusLabel(decision.status),
                     style = MaterialTheme.typography.labelSmall,
                     color = when (decision.status) {
                         DecisionStatus.ACTIVE -> MaterialTheme.colorScheme.primary
@@ -1247,6 +1532,27 @@ private fun DecisionCard(
                     }
                 )
             }
+
+            if (onConfirm != null || onDismiss != null) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (onDismiss != null) {
+                        TextButton(onClick = onDismiss) {
+                            Text(stringResource(R.string.inbox_ignore))
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    if (onConfirm != null) {
+                        Button(onClick = onConfirm) {
+                            Text(stringResource(R.string.inbox_confirm))
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1255,8 +1561,12 @@ private fun DecisionCard(
 private fun CommitmentCard(
     commitment: Commitment,
     sourceSegment: SourceSegment? = null,
-    onOpenNote: ((String) -> Unit)? = null
+    onOpenNote: ((String) -> Unit)? = null,
+    onConfirm: (() -> Unit)? = null,
+    onDismiss: (() -> Unit)? = null
 ) {
+    val dateFormat = remember { SimpleDateFormat("MMM d, yyyy", Locale.getDefault()) }
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
@@ -1275,7 +1585,7 @@ private fun CommitmentCard(
                     leadingIcon = { Icon(Icons.AutoMirrored.Filled.Assignment, contentDescription = null, modifier = Modifier.size(16.dp)) }
                 )
                 Text(
-                    text = commitment.status.name,
+                    text = commitmentStatusLabel(commitment.status),
                     style = MaterialTheme.typography.labelSmall,
                     color = when (commitment.status) {
                         CommitmentStatus.ACTIVE -> MaterialTheme.colorScheme.primary
@@ -1293,10 +1603,19 @@ private fun CommitmentCard(
                 fontWeight = FontWeight.Medium
             )
 
-            commitment.ownerText?.let { owner ->
+            commitment.ownerText?.takeIf { it.isNotBlank() }?.let { owner ->
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = stringResource(R.string.inbox_owner_prefix, owner),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                )
+            }
+
+            commitment.dueAt?.let { due ->
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = stringResource(R.string.inbox_due_prefix, dateFormat.format(Date(due))),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
                 )
@@ -1322,6 +1641,27 @@ private fun CommitmentCard(
                     }
                 )
             }
+
+            if (onConfirm != null || onDismiss != null) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (onDismiss != null) {
+                        TextButton(onClick = onDismiss) {
+                            Text(stringResource(R.string.inbox_ignore))
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    if (onConfirm != null) {
+                        Button(onClick = onConfirm) {
+                            Text(stringResource(R.string.inbox_confirm))
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1342,7 +1682,16 @@ private fun MemoryObjectCard(
         Column(modifier = Modifier.padding(16.dp)) {
             AssistChip(
                 onClick = {},
-                label = { Text(memoryObject.type.name) },
+                label = {
+                    Text(
+                        when (memoryObject.type) {
+                            MemoryType.QUESTION -> stringResource(R.string.inbox_type_question)
+                            MemoryType.DECISION -> stringResource(R.string.inbox_type_decision)
+                            MemoryType.COMMITMENT -> stringResource(R.string.inbox_type_commitment)
+                            else -> memoryObject.type.name.lowercase().replaceFirstChar { it.uppercase() }
+                        }
+                    )
+                },
                 leadingIcon = {
                     Icon(
                         when (memoryObject.type) {

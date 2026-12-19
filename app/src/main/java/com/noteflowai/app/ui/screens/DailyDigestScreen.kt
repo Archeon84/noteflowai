@@ -248,8 +248,11 @@ fun DailyDigestScreen(
                         DigestSection(title = stringResource(R.string.daily_digest_section_connections)) {
                             d.hiddenConnections.forEach { item ->
                                 DigestItem(
-                                    title = "${item.conceptA} <-> ${item.conceptB}",
-                                    subtitle = "${(item.strength * 100).toInt()}% overlap"
+                                    title = "${item.conceptA} & ${item.conceptB}",
+                                    subtitle = stringResource(
+                                        R.string.daily_digest_connection_strength,
+                                        (item.strength * 100).toInt()
+                                    )
                                 )
                             }
                         }

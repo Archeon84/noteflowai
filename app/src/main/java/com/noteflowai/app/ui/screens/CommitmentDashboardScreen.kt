@@ -100,6 +100,12 @@ fun CommitmentDashboardScreen(
         backContentDescription = stringResource(R.string.common_back)
     ) { padding ->
         Column(modifier = Modifier.padding(padding)) {
+            Text(
+                text = stringResource(R.string.commitment_dashboard_intro),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp)
+            )
             // Summary cards
             SummaryRow(overdue.size, dueSoon.size, active.size, completed.size, needsReview.size)
 
@@ -383,9 +389,20 @@ private fun CommitmentDashboardCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val statusLabel = stringResource(
+                    when (commitment.status) {
+                        CommitmentStatus.DETECTED -> R.string.commitment_dashboard_tab_needs_review
+                        CommitmentStatus.CONFIRMED -> R.string.entity_confirmed
+                        CommitmentStatus.ACTIVE -> R.string.commitment_dashboard_tab_active
+                        CommitmentStatus.COMPLETED -> R.string.commitment_dashboard_tab_completed
+                        CommitmentStatus.CANCELLED -> R.string.commitment_dashboard_tab_cancelled
+                        CommitmentStatus.OVERDUE -> R.string.commitment_dashboard_tab_overdue
+                        CommitmentStatus.UNCERTAIN -> R.string.commitment_status_uncertain
+                    }
+                )
                 AssistChip(
                     onClick = {},
-                    label = { Text(commitment.status.name) },
+                    label = { Text(statusLabel) },
                     leadingIcon = {
                         Icon(
                             when (commitment.status) {
@@ -443,17 +460,13 @@ private fun CommitmentDashboardCard(
                 }
             }
 
-            // Confidence indicator
-            if (commitment.confidence > 0f) {
+            // Confidence indicator shown only when awaiting review
+            if (commitment.status == CommitmentStatus.DETECTED && commitment.confidence > 0f) {
                 Spacer(modifier = Modifier.height(4.dp))
-                LinearProgressIndicator(
-                    progress = { commitment.confidence },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(MaterialTheme.shapes.small),
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.surfaceVariant
+                Text(
+                    text = stringResource(R.string.entity_confidence_percent, (commitment.confidence * 100).toInt()),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                 )
             }
 

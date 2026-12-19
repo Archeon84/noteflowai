@@ -15,12 +15,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Commit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.automirrored.filled.Assignment
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
@@ -48,6 +47,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.noteflowai.app.R
 import com.noteflowai.app.data.memory.analysis.WeeklyReviewService
+import com.noteflowai.app.data.memory.model.ReviewItemType
+import com.noteflowai.app.data.memory.repository.MemoryReviewRepository
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -62,9 +63,11 @@ fun WeeklyReviewScreen(
 ) {
     val scope = rememberCoroutineScope()
     val service = remember { WeeklyReviewService(context) }
+    val reviewRepository = remember { MemoryReviewRepository(context) }
     val dateFormat = remember { SimpleDateFormat("MMM d, yyyy", Locale.getDefault()) }
 
     var review by remember { mutableStateOf<WeeklyReviewService.WeeklyReview?>(null) }
+    var resolvedReviews by remember { mutableStateOf<List<MemoryReviewRepository.ResolvedReviewItem>>(emptyList()) }
     var expandedSections by remember { mutableStateOf(setOf("decisions", "reviews")) }
     var isRefreshing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -72,7 +75,9 @@ fun WeeklyReviewScreen(
     suspend fun load() {
         error = null
         try {
-            review = service.generateReview()
+            val loaded = service.generateReview()
+            review = loaded
+            resolvedReviews = reviewRepository.resolveItems(loaded.pendingReviews)
         } catch (e: Exception) {
             error = e.message ?: "Failed to generate review"
         }
@@ -104,7 +109,7 @@ fun WeeklyReviewScreen(
                         }
                     }
                 }) {
-                    Icon(Icons.AutoMirrored.Filled.Assignment, contentDescription = stringResource(R.string.weekly_review_refresh))
+                    Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.weekly_review_refresh))
                 }
             }
         }
@@ -157,8 +162,14 @@ fun WeeklyReviewScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                dateFormat.format(Date(r.date)),
+                                stringResource(R.string.weekly_review_summary_subtitle),
                                 style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                dateFormat.format(Date(r.date)),
+                                style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
                             )
                             Spacer(modifier = Modifier.height(8.dp))
@@ -329,7 +340,17 @@ fun WeeklyReviewScreen(
                         )
                     }
                     if (expandedSections.contains("reviews")) {
-                        items(r.pendingReviews, key = { it.id }) { reviewItem ->
+                        items(resolvedReviews, key = { it.item.id }) { resolved ->
+                            val reviewItem = resolved.item
+                            val typeLabel = stringResource(
+                                when (reviewItem.type) {
+                                    ReviewItemType.DECISION -> R.string.inbox_type_decision
+                                    ReviewItemType.COMMITMENT -> R.string.inbox_type_commitment
+                                    ReviewItemType.QUESTION -> R.string.inbox_type_question
+                                    ReviewItemType.ENTITY -> R.string.inbox_type_entity
+                                    ReviewItemType.CONFLICT -> R.string.inbox_type_conflict
+                                }
+                            )
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
                                 colors = CardDefaults.cardColors(
@@ -338,9 +359,24 @@ fun WeeklyReviewScreen(
                             ) {
                                 Column(modifier = Modifier.padding(12.dp)) {
                                     Text(
-                                        "${reviewItem.type.name}: ${reviewItem.reason}",
-                                        style = MaterialTheme.typography.bodyMedium
+                                        typeLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold
                                     )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        resolved.headline?.takeIf { it.isNotBlank() } ?: reviewItem.reason,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    resolved.dueAt?.let { due ->
+                                        Text(
+                                            stringResource(R.string.weekly_review_due_prefix, dateFormat.format(Date(due))),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -408,10 +444,24 @@ fun WeeklyReviewScreen(
                                 )
                             ) {
                                 Column(modifier = Modifier.padding(12.dp)) {
+                                    val friendlyConflictTitle = stringResource(
+                                        when (conflict.conflictType) {
+                                            "DECISION_CONFLICT" -> R.string.conflict_type_decision
+                                            "DEADLINE_CONFLICT" -> R.string.conflict_type_deadline
+                                            "STATUS_CONFLICT" -> R.string.conflict_type_status
+                                            "DATE_CONFLICT" -> R.string.conflict_type_date
+                                            else -> R.string.conflict_type_generic
+                                        }
+                                    )
                                     Text(
-                                        conflict.conflictType.replace("_", " "),
+                                        friendlyConflictTitle,
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        stringResource(R.string.conflict_detection_confidence, (conflict.confidence * 100).toInt()),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                                     )
                                 }
                             }

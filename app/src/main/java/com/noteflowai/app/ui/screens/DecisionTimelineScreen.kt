@@ -90,6 +90,12 @@ fun DecisionTimelineScreen(
         backContentDescription = stringResource(R.string.common_back)
     ) { padding ->
         Column(modifier = Modifier.padding(padding)) {
+            Text(
+                text = stringResource(R.string.decision_timeline_intro),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp)
+            )
             // Status filter chips
             FilterChipRow(
                 selectedFilter = selectedFilter,
@@ -228,9 +234,20 @@ private fun TimelineItem(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val statusLabel = stringResource(
+                        when (decision.status) {
+                            DecisionStatus.DETECTED -> R.string.decision_timeline_filter_detected
+                            DecisionStatus.CONFIRMED -> R.string.decision_timeline_filter_confirmed
+                            DecisionStatus.ACTIVE -> R.string.decision_timeline_filter_active
+                            DecisionStatus.REVERSED -> R.string.decision_timeline_filter_reversed
+                            DecisionStatus.SUPERSEDED -> R.string.decision_timeline_filter_superseded
+                            DecisionStatus.COMPLETED -> R.string.decision_timeline_filter_completed
+                            DecisionStatus.UNCERTAIN -> R.string.decision_timeline_filter_uncertain
+                        }
+                    )
                     AssistChip(
                         onClick = {},
-                        label = { Text(decision.status.name) },
+                        label = { Text(statusLabel) },
                         leadingIcon = {
                             Icon(
                                 when (decision.status) {
@@ -298,17 +315,13 @@ private fun TimelineItem(
                     )
                 }
 
-                // Confidence indicator
-                if (decision.confidence > 0f) {
+                // Confidence indicator shown only when awaiting review
+                if (decision.status == DecisionStatus.DETECTED && decision.confidence > 0f) {
                     Spacer(modifier = Modifier.height(4.dp))
-                    LinearProgressIndicator(
-                        progress = { decision.confidence },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(4.dp)
-                            .clip(MaterialTheme.shapes.small),
-                        color = MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.surfaceVariant
+                    Text(
+                        text = stringResource(R.string.entity_confidence_percent, (decision.confidence * 100).toInt()),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                     )
                 }
 

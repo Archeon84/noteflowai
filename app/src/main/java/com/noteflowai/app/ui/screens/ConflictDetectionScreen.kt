@@ -124,6 +124,12 @@ fun ConflictDetectionScreen(
                 .fillMaxSize()
                 .padding(16.dp)
         ) {
+            Text(
+                text = stringResource(R.string.conflict_detection_intro),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                modifier = Modifier.padding(bottom = 12.dp)
+            )
             error?.let {
                 Text(
                     text = it,
@@ -385,16 +391,34 @@ private fun ConflictCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val friendlyType = stringResource(
+                    when (conflict.conflictType) {
+                        "DECISION_CONFLICT" -> R.string.conflict_type_decision
+                        "DEADLINE_CONFLICT" -> R.string.conflict_type_deadline
+                        "STATUS_CONFLICT" -> R.string.conflict_type_status
+                        "DATE_CONFLICT" -> R.string.conflict_type_date
+                        else -> R.string.conflict_type_generic
+                    }
+                )
+                val friendlyStatus = stringResource(
+                    when (conflict.status) {
+                        ConflictStatus.PENDING -> R.string.conflict_status_pending
+                        ConflictStatus.CONFIRMED -> R.string.conflict_status_confirmed
+                        ConflictStatus.RESOLVED -> R.string.conflict_status_resolved
+                        ConflictStatus.DISMISSED -> R.string.conflict_status_dismissed
+                    }
+                )
                 Text(
-                    conflict.conflictType.replace("_", " "),
+                    friendlyType,
                     style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
                 )
                 AssistChip(
                     onClick = {},
                     label = {
                         Text(
-                            conflict.status.name,
+                            friendlyStatus,
                             style = MaterialTheme.typography.labelSmall
                         )
                     },

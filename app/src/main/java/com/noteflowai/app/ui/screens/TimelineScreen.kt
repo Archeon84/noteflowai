@@ -67,6 +67,12 @@ fun TimelineScreen(
                     viewModel.clearError()
                 }
             }
+            Text(
+                text = stringResource(R.string.timeline_intro),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+            )
             FilterRow(filter = filter, onFilterChange = { filter = it })
 
             val filtered = remember(entries, filter) {

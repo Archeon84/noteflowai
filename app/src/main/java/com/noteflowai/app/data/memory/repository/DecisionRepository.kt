@@ -9,6 +9,7 @@ import com.noteflowai.app.data.memory.model.DecisionStatus
 import com.noteflowai.app.data.memory.model.MemoryObject
 import com.noteflowai.app.data.memory.model.MemoryObjectStatus
 import com.noteflowai.app.data.memory.model.MemoryType
+import com.noteflowai.app.data.memory.model.ReviewItemStatus
 import androidx.room.withTransaction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -62,28 +63,35 @@ class DecisionRepository(context: Context) {
 
     suspend fun confirmDecision(decisionId: String) = withContext(Dispatchers.IO) {
         db.withTransaction {
+            val now = System.currentTimeMillis()
             val decision = decisionDao.getById(decisionId) ?: return@withTransaction
             decisionDao.update(decision.copy(
                 status = DecisionStatus.CONFIRMED,
                 userConfirmed = true,
-                updatedAt = System.currentTimeMillis()
+                updatedAt = now
             ))
             val memObj = memoryObjectDao.getById(decision.memoryObjectId)
             if (memObj != null) {
                 memoryObjectDao.update(memObj.copy(
                     status = MemoryObjectStatus.CONFIRMED,
-                    confirmedAt = System.currentTimeMillis()
+                    confirmedAt = now
                 ))
             }
+            db.memoryReviewItemDao().resolvePendingByReferencedObject(
+                decisionId,
+                ReviewItemStatus.ACCEPTED,
+                now
+            )
         }
     }
 
     suspend fun markReversed(decisionId: String) = withContext(Dispatchers.IO) {
         db.withTransaction {
+            val now = System.currentTimeMillis()
             val decision = decisionDao.getById(decisionId) ?: return@withTransaction
             decisionDao.update(decision.copy(
                 status = DecisionStatus.REVERSED,
-                updatedAt = System.currentTimeMillis()
+                updatedAt = now
             ))
             // Keep the parent object in sync so grounded chat and the
             // status-conflict detector never see a stale CONFIRMED.
@@ -91,20 +99,31 @@ class DecisionRepository(context: Context) {
             if (memObj != null) {
                 memoryObjectDao.update(memObj.copy(status = MemoryObjectStatus.CANCELLED))
             }
+            db.memoryReviewItemDao().resolvePendingByReferencedObject(
+                decisionId,
+                ReviewItemStatus.IGNORED,
+                now
+            )
         }
     }
 
     suspend fun markSuperseded(decisionId: String) = withContext(Dispatchers.IO) {
         db.withTransaction {
+            val now = System.currentTimeMillis()
             val decision = decisionDao.getById(decisionId) ?: return@withTransaction
             decisionDao.update(decision.copy(
                 status = DecisionStatus.SUPERSEDED,
-                updatedAt = System.currentTimeMillis()
+                updatedAt = now
             ))
             val memObj = memoryObjectDao.getById(decision.memoryObjectId)
             if (memObj != null) {
                 memoryObjectDao.update(memObj.copy(status = MemoryObjectStatus.SUPERSEDED))
             }
+            db.memoryReviewItemDao().resolvePendingByReferencedObject(
+                decisionId,
+                ReviewItemStatus.IGNORED,
+                now
+            )
         }
     }
 

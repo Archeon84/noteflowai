@@ -32,6 +32,9 @@ interface MemoryReviewItemDao {
     @Query("SELECT * FROM memory_review_items WHERE referencedObjectId = :objectId")
     suspend fun getByReferencedObject(objectId: String): List<MemoryReviewItem>
 
+    @Query("UPDATE memory_review_items SET status = :status, resolvedAt = :resolvedAt WHERE referencedObjectId = :objectId AND status = 'PENDING'")
+    suspend fun resolvePendingByReferencedObject(objectId: String, status: ReviewItemStatus, resolvedAt: Long)
+
     @Query("DELETE FROM memory_review_items WHERE referencedObjectId IN (:objectIds)")
     suspend fun deleteByObjectIds(objectIds: List<String>)
 

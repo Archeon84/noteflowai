@@ -8,6 +8,7 @@ import com.noteflowai.app.data.memory.model.Commitment
 import com.noteflowai.app.data.memory.model.CommitmentStatus
 import com.noteflowai.app.data.memory.model.MemoryObject
 import com.noteflowai.app.data.memory.model.MemoryObjectStatus
+import com.noteflowai.app.data.memory.model.ReviewItemStatus
 import androidx.room.withTransaction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -66,48 +67,66 @@ class CommitmentRepository(context: Context) {
 
     suspend fun confirmCommitment(commitmentId: String) = withContext(Dispatchers.IO) {
         db.withTransaction {
+            val now = System.currentTimeMillis()
             val commitment = commitmentDao.getById(commitmentId) ?: return@withTransaction
             commitmentDao.update(commitment.copy(
                 status = CommitmentStatus.CONFIRMED,
                 userConfirmed = true,
-                updatedAt = System.currentTimeMillis()
+                updatedAt = now
             ))
             val memObj = memoryObjectDao.getById(commitment.memoryObjectId)
             if (memObj != null) {
                 memoryObjectDao.update(memObj.copy(
                     status = MemoryObjectStatus.CONFIRMED,
-                    confirmedAt = System.currentTimeMillis()
+                    confirmedAt = now
                 ))
             }
+            db.memoryReviewItemDao().resolvePendingByReferencedObject(
+                commitmentId,
+                ReviewItemStatus.ACCEPTED,
+                now
+            )
         }
     }
 
     suspend fun completeCommitment(commitmentId: String) = withContext(Dispatchers.IO) {
         db.withTransaction {
+            val now = System.currentTimeMillis()
             val commitment = commitmentDao.getById(commitmentId) ?: return@withTransaction
             commitmentDao.update(commitment.copy(
                 status = CommitmentStatus.COMPLETED,
-                completedAt = System.currentTimeMillis(),
-                updatedAt = System.currentTimeMillis()
+                completedAt = now,
+                updatedAt = now
             ))
             val memObj = memoryObjectDao.getById(commitment.memoryObjectId)
             if (memObj != null) {
                 memoryObjectDao.update(memObj.copy(status = MemoryObjectStatus.COMPLETED))
             }
+            db.memoryReviewItemDao().resolvePendingByReferencedObject(
+                commitmentId,
+                ReviewItemStatus.ACCEPTED,
+                now
+            )
         }
     }
 
     suspend fun cancelCommitment(commitmentId: String) = withContext(Dispatchers.IO) {
         db.withTransaction {
+            val now = System.currentTimeMillis()
             val commitment = commitmentDao.getById(commitmentId) ?: return@withTransaction
             commitmentDao.update(commitment.copy(
                 status = CommitmentStatus.CANCELLED,
-                updatedAt = System.currentTimeMillis()
+                updatedAt = now
             ))
             val memObj = memoryObjectDao.getById(commitment.memoryObjectId)
             if (memObj != null) {
                 memoryObjectDao.update(memObj.copy(status = MemoryObjectStatus.CANCELLED))
             }
+            db.memoryReviewItemDao().resolvePendingByReferencedObject(
+                commitmentId,
+                ReviewItemStatus.IGNORED,
+                now
+            )
         }
     }
 

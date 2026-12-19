@@ -158,7 +158,7 @@ fun PrivacyDashboardScreen(
             ) {
                 Column(modifier = Modifier.padding(AppSpacing.md), verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
                     Text(
-                        text = "Security Invariants",
+                        text = "Your Privacy Protections",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
@@ -172,8 +172,8 @@ fun PrivacyDashboardScreen(
 
                     PrivacyStatusRow(
                         icon = Icons.Default.Security,
-                        title = "OS Backup Protection",
-                        subtitle = "Database and private preferences excluded from Android cloud & ADB backups",
+                        title = "Cloud Backup Exclusion",
+                        subtitle = "Your private notes and keys are kept out of automatic phone cloud backups",
                         isActive = true
                     )
 
@@ -245,7 +245,7 @@ fun PrivacyDashboardScreen(
             ) {
                 Column(modifier = Modifier.padding(AppSpacing.md), verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
                     Text(
-                        text = "Caches and Temporary Storage",
+                        text = "Temporary Storage & Cleanup",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
@@ -256,7 +256,7 @@ fun PrivacyDashboardScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column {
-                            Text("TTS Audio Cache", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text("Read-Aloud Audio Cache", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                             Text(formatBytes(ttsCacheBytes), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
                         }
                         OutlinedButton(
@@ -314,7 +314,7 @@ fun PrivacyDashboardScreen(
             ) {
                 Column(modifier = Modifier.padding(AppSpacing.md), verticalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
                     Text(
-                        text = "Data Lifecycle & Encrypted Backup",
+                        text = "Backups & Reset",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
@@ -338,7 +338,7 @@ fun PrivacyDashboardScreen(
                     ) {
                         Icon(Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(AppSpacing.xs))
-                        Text("Restore Backup Archive")
+                        Text("Restore from Backup File")
                     }
 
                     HorizontalDivider(modifier = Modifier.padding(vertical = AppSpacing.xs))

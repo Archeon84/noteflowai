@@ -154,7 +154,16 @@ fun KnowledgeGraphScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            Spacer(modifier = Modifier.height(AppSpacing.sm))
+            Spacer(modifier = Modifier.height(AppSpacing.xs))
+            if (isCanvasMode && visibleNodes.isNotEmpty()) {
+                Text(
+                    text = stringResource(R.string.graph_canvas_hint),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                    modifier = Modifier.padding(horizontal = AppSpacing.lg, vertical = 2.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(AppSpacing.xs))
             Box(modifier = Modifier.padding(horizontal = AppSpacing.lg)) {
                 FreshSearchField(
                     value = query,
@@ -162,7 +171,16 @@ fun KnowledgeGraphScreen(
                     placeholder = stringResource(R.string.graph_search_hint)
                 )
             }
-            Spacer(modifier = Modifier.height(AppSpacing.sm))
+            Spacer(modifier = Modifier.height(AppSpacing.xs))
+            if (isCanvasMode && visibleNodes.isNotEmpty()) {
+                Text(
+                    text = stringResource(R.string.graph_canvas_hint),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                    modifier = Modifier.padding(horizontal = AppSpacing.lg, vertical = 2.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(AppSpacing.xs))
             FreshFilterRow(
                 options = filterOptions,
                 selected = selectedType ?: typeAll,
@@ -204,7 +222,16 @@ fun KnowledgeGraphScreen(
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(AppSpacing.sm))
+            Spacer(modifier = Modifier.height(AppSpacing.xs))
+            if (isCanvasMode && visibleNodes.isNotEmpty()) {
+                Text(
+                    text = stringResource(R.string.graph_canvas_hint),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                    modifier = Modifier.padding(horizontal = AppSpacing.lg, vertical = 2.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(AppSpacing.xs))
             if (conceptGraph.nodes.isEmpty()) {
                 FreshEmptyState(
                     icon = Icons.Default.Hub,
@@ -260,15 +287,17 @@ fun KnowledgeGraphScreen(
                                 description = stringResource(
                                     R.string.graph_notes_count,
                                     node.noteCount
-                                ) + if (related.isNotEmpty()) " · ${related.size} links" else "",
+                                ) + if (related.isNotEmpty()) " · ${related.size} connections" else "",
                                 trailing = {
-                                    Text(
-                                        text = "${(node.importance * 100).toInt()}%",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = type.tint(),
-                                        maxLines = 1
-                                    )
+                                    if (node.importance >= 0.7f) {
+                                        Text(
+                                            text = "Key topic",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = type.tint(),
+                                            maxLines = 1
+                                        )
+                                    }
                                 },
                                 onClick = { selectedNode = node }
                             )
@@ -337,7 +366,7 @@ private fun NodeDetailSheet(
                     onClick = { if (target != null) onSelectRelated(concept) },
                     label = {
                         Text(
-                            "$concept (${(score * 100).toInt()}%)",
+                            "$concept · ${(score * 100).toInt()}% match",
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
