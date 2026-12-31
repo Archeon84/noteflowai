@@ -150,20 +150,32 @@ class SourceSegmentManager(private val context: Context) {
 
     /**
      * Hook: called after a note is saved.
-     * Creates SourceSegments from the note content.
+     * Creates SourceSegments from the note content, resets stale COMPLETED status
+     * so edits always re-extract/re-index, and optionally triggers the in-process pipeline.
      */
-    fun onNoteSaved(note: NoteFile) {
+    fun onNoteSaved(note: NoteFile, triggerPipeline: Boolean = true) {
         if (!isEnabled()) return
         lockedLaunch(note.fileName) {
             try {
                 val segments = NoteBlockAdapter.adapt(note)
-                // Delete+insert in one transaction: a crash between them used
-                // to strand the source segment-less (recovery never rebuilds
-                // hook-created segments).
+                val existingSegments = repository.getBySourceId(note.fileName)
+                val oldSegmentIds = existingSegments.map { it.id }.toSet()
+                // Replace segments transactionally, then reset status & prune stale vectors
+                // so previously COMPLETED notes actually re-run extraction/indexing on edit.
                 repository.replaceSourceSegments(note.fileName, segments)
+                if (oldSegmentIds.isNotEmpty()) {
+                    val newIds = segments.map { it.id }.toSet()
+                    runCatching {
+                        com.noteflowai.app.data.memory.pipeline.SegmentEmbeddingService
+                            .getInstance(context).pruneForSource(note.fileName, newIds)
+                    }
+                    resetStatusForReprocess(note.fileName, SourceType.NOTE)
+                }
                 if (segments.isNotEmpty()) {
                     Log.i(TAG, "Created ${segments.size} source segments for note")
-                    triggerPipeline(note.fileName, SourceType.NOTE)
+                    if (triggerPipeline) {
+                        triggerPipeline(note.fileName, SourceType.NOTE)
+                    }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Error creating source segments for note", e)
@@ -173,32 +185,64 @@ class SourceSegmentManager(private val context: Context) {
 
     /**
      * Hook: called after a recording transcription completes and is saved.
-     * Creates SourceSegments from the transcript text.
+     * Creates timestamped/diarized SourceSegments when [segments] are provided,
+     * resets stale COMPLETED status, and enqueues CaptureJobScheduler for audio processing.
      */
     fun onTranscriptionSaved(
         sourceId: String,
         transcriptText: String,
         engine: String,
-        language: String? = null
+        language: String? = null,
+        segments: List<com.noteflowai.app.data.TranscriptionSegment> = emptyList()
     ) {
         if (!isEnabled()) return
         lockedLaunch(sourceId) {
             try {
-                // Adapted before the transactional replace below: without the
-                // transaction every re-transcription risked torn deletes.
-                val segments = when (engine) {
-                    "deepgram" -> listOfNotNull(DeepgramUtteranceAdapter.adapt(sourceId, transcriptText, language))
-                    else -> listOfNotNull(WhisperSegmentAdapter.adapt(sourceId, transcriptText, engine, language))
+                val adapted = if (segments.isNotEmpty()) {
+                    when (engine) {
+                        "deepgram" -> DeepgramUtteranceAdapter.adaptUtterances(sourceId, segments, language)
+                        else -> WhisperSegmentAdapter.adaptSegments(sourceId, segments, engine, language)
+                    }
+                } else {
+                    when (engine) {
+                        "deepgram" -> listOfNotNull(DeepgramUtteranceAdapter.adapt(sourceId, transcriptText, language))
+                        else -> listOfNotNull(WhisperSegmentAdapter.adapt(sourceId, transcriptText, engine, language))
+                    }
                 }
-                repository.replaceSourceSegments(sourceId, segments)
-                if (segments.isNotEmpty()) {
-                    Log.i(TAG, "Created ${segments.size} source segments for recording: $sourceId")
-                    triggerPipeline(sourceId, SourceType.AUDIO)
+                val hadExisting = repository.getBySourceId(sourceId).isNotEmpty()
+                repository.replaceSourceSegments(sourceId, adapted)
+                if (hadExisting) {
+                    val newIds = adapted.map { it.id }.toSet()
+                    runCatching {
+                        com.noteflowai.app.data.memory.pipeline.SegmentEmbeddingService
+                            .getInstance(context).pruneForSource(sourceId, newIds)
+                    }
+                    resetStatusForReprocess(sourceId, SourceType.AUDIO)
+                }
+                if (adapted.isNotEmpty()) {
+                    Log.i(TAG, "Created ${adapted.size} source segments for recording: $sourceId")
+                    com.noteflowai.app.data.capture.CaptureJobScheduler
+                        .enqueue(context, sourceId, SourceType.AUDIO)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Error creating source segments for recording: $sourceId", e)
             }
         }
+    }
+
+    private suspend fun resetStatusForReprocess(sourceId: String, sourceType: SourceType) {
+        val statusRepo = com.noteflowai.app.data.memory.repository.ProcessingStatusRepository(context)
+        val existing = statusRepo.getBySourceId(sourceId) ?: return
+        statusRepo.upsert(
+            existing.copy(
+                sourceType = sourceType,
+                currentStage = com.noteflowai.app.data.memory.model.ProcessingStage.SEGMENTS_CREATED,
+                status = com.noteflowai.app.data.memory.model.ProcessingState.PENDING,
+                error = null,
+                updatedAt = System.currentTimeMillis(),
+                completedAt = null
+            )
+        )
     }
 
     /**
@@ -287,17 +331,24 @@ class SourceSegmentManager(private val context: Context) {
     fun onGeneratedNoteSaved(
         note: NoteFile,
         originatingSourceIds: List<String>? = null,
-        generationModel: String? = null
+        generationModel: String? = null,
+        triggerPipeline: Boolean = true
     ) {
         if (!isEnabled()) return
         lockedLaunch(note.fileName) {
             try {
                 // Delete previous segments for this note so re-generation is idempotent.
                 val segment = GeneratedNoteAdapter.adapt(note, originatingSourceIds, generationModel)
+                val hadExisting = repository.getBySourceId(note.fileName).isNotEmpty()
                 repository.replaceSourceSegments(note.fileName, listOfNotNull(segment))
+                if (hadExisting) {
+                    resetStatusForReprocess(note.fileName, SourceType.GENERATED_NOTE)
+                }
                 if (segment != null) {
                     Log.i(TAG, "Created source segment for generated note")
-                    triggerPipeline(note.fileName, SourceType.GENERATED_NOTE)
+                    if (triggerPipeline) {
+                        triggerPipeline(note.fileName, SourceType.GENERATED_NOTE)
+                    }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Error creating source segment for generated note", e)

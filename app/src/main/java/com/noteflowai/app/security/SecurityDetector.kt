@@ -19,6 +19,9 @@ object SecurityDetector {
 
     private const val TAG = "SecurityDetector"
 
+    @Volatile
+    var isRuntimeIntegrityWarning: Boolean = false
+
     fun isTestEnvironment(): Boolean {
         return Build.FINGERPRINT.startsWith("robolectric", ignoreCase = true) ||
                Build.HARDWARE.contains("robolectric", ignoreCase = true) ||
@@ -75,9 +78,8 @@ object SecurityDetector {
                 while (reader.readLine().also { line = it } != null) {
                     val l = line!!.lowercase()
                     if (l.contains("frida") ||
+                        l.contains("frida-gadget") ||
                         l.contains("xposed") ||
-                        l.contains("gadget") ||
-                        l.contains("substrate") ||
                         l.contains("libmembi") ||
                         l.contains("gum-js-loop")) {
                         SafeLogger.w(TAG, "Hooking artifact detected in memory maps")
@@ -87,15 +89,17 @@ object SecurityDetector {
             }
         } catch (_: Exception) {}
 
-        // 2. Check for default Frida server TCP ports (27042, 27043)
-        for (port in listOf(27042, 27043)) {
-            try {
-                Socket().use { socket ->
-                    socket.connect(InetSocketAddress("127.0.0.1", port), 30)
-                    SafeLogger.w(TAG, "Frida server port open on $port")
-                    return true
-                }
-            } catch (_: Exception) {}
+        // 2. Check for default Frida server TCP ports (27042, 27043) off the main thread
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            for (port in listOf(27042, 27043)) {
+                try {
+                    Socket().use { socket ->
+                        socket.connect(InetSocketAddress("127.0.0.1", port), 30)
+                        SafeLogger.w(TAG, "Frida server port open on $port")
+                        return true
+                    }
+                } catch (_: Exception) {}
+            }
         }
 
         // 3. Check for typical Frida binaries placed on device

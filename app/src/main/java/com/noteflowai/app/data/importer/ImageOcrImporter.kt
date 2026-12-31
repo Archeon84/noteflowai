@@ -1,12 +1,7 @@
 package com.noteflowai.app.data.importer
 
 import android.content.Context
-import android.graphics.BitmapFactory
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
 class ImageOcrImporter(
@@ -54,25 +49,19 @@ class ImageOcrImporter(
         try {
             val sha256 = MediaParseCache.computeSha256(context, input)
             val baseOcrText = if (sha256 != null) {
-                parseCache?.get(sha256, "ocr")?.text
+                parseCache?.get(sha256, "ocr_v2")?.text
             } else null
 
             val extractedOcr = baseOcrText ?: run {
                 val bitmap = when {
-                    input.file != null -> BitmapFactory.decodeFile(input.file.absolutePath)
-                    input.uri != null -> context.contentResolver.openInputStream(input.uri)?.use {
-                        BitmapFactory.decodeStream(it)
-                    }
+                    input.file != null -> OcrScriptHelper.decodeDownsampledBitmap(input.file)
+                    input.uri != null -> OcrScriptHelper.decodeDownsampledBitmap(context, input.uri)
                     else -> null
                 } ?: return@withContext ImportResult.Failure(ImportError.MalformedContent, "Cannot decode image file")
 
-                val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
                 try {
-                    val image = InputImage.fromBitmap(bitmap, 0)
-                    val visionText = recognizer.process(image).await()
-                    visionText.text.trim()
+                    OcrScriptHelper.recognizeMultiScript(bitmap)
                 } finally {
-                    runCatching { recognizer.close() }
                     runCatching { bitmap.recycle() }
                 }
             }
@@ -108,7 +97,7 @@ class ImageOcrImporter(
             if (sha256 != null && baseOcrText == null && extractedOcr.isNotBlank()) {
                 parseCache?.put(
                     sha256,
-                    "ocr",
+                    "ocr_v2",
                     result.copy(text = extractedOcr, charCount = extractedOcr.length)
                 )
             }

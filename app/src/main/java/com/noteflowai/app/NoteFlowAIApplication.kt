@@ -24,9 +24,17 @@ class NoteFlowAIApplication : Application() {
         com.noteflowai.app.security.AppSignatureVerifier.enforceIntegrityOrExit(this)
 
         // Runtime environment security scan (Frida, unauthorized tracers, virtual spaces)
-        if (!BuildConfig.DEBUG && com.noteflowai.app.security.SecurityDetector.isCompromised(this)) {
-            android.os.Process.killProcess(android.os.Process.myPid())
-            kotlin.system.exitProcess(0)
+        // Runs off the main thread and records a non-fatal warning rather than killing the app.
+        if (!BuildConfig.DEBUG) {
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                val compromised = runCatching {
+                    com.noteflowai.app.security.SecurityDetector.isCompromised(applicationContext)
+                }.getOrDefault(false)
+                if (compromised) {
+                    com.noteflowai.app.security.SecurityDetector.isRuntimeIntegrityWarning = true
+                    com.noteflowai.app.util.SafeLogger.w("NoteFlowAI", "Runtime environment integrity warning detected")
+                }
+            }
         }
 
         // Initialize standard notification channels early in the app lifecycle

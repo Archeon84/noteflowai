@@ -345,7 +345,7 @@ fun AiIntelligenceSection(viewModel: MainViewModel) {
                         if (tempProvider == "Local" || tempProvider == "Local (On-Device)") {
                             tempProvider = "Gemini"
                             tempBaseUrl = "https://generativelanguage.googleapis.com/v1beta/openai/"
-                            tempModel = "gemini-1.5-flash"
+                            tempModel = "gemini-2.5-flash"
                         }
                     },
                     text = {
@@ -1146,8 +1146,33 @@ fun AiIntelligenceSection(viewModel: MainViewModel) {
             Slider(
                 value = tempPenalty,
                 onValueChange = { tempPenalty = it },
-                valueRange = 0f..2f,
-                steps = 20,
+                valueRange = -2f..2f,
+                steps = 39,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            // Top-P Slider
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Top-P",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = String.format(Locale.US, "%.2f", tempTopP),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Slider(
+                value = tempTopP,
+                onValueChange = { tempTopP = it },
+                valueRange = 0.1f..1.0f,
+                steps = 17,
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -1250,6 +1275,137 @@ fun AiIntelligenceSection(viewModel: MainViewModel) {
 
             Spacer(modifier = Modifier.height(AppSpacing.sm))
 
+            val presets by viewModel.aiPresets.collectAsStateWithLifecycle()
+            var showSavePresetDialog by remember { mutableStateOf(false) }
+            var presetName by remember { mutableStateOf("") }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.config_saved_presets),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
+                    TextButton(onClick = { showSavePresetDialog = true }) {
+                        Icon(Icons.Default.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Save Preset", style = MaterialTheme.typography.labelSmall)
+                    }
+                    TextButton(
+                        onClick = {
+                            tempProvider = "Local"
+                            tempApiKey = ""
+                            tempBaseUrl = "local"
+                            val defaultLocal = AvailableModels.ALL.firstOrNull { it.id.id == activeModelId }
+                                ?: AvailableModels.getDefault(context)
+                            tempModel = defaultLocal.name
+                            tempPrompt = ""
+                            tempTemp = 0.7f
+                            tempPenalty = 0.0f
+                            tempTopP = 0.95f
+                            tempContextTokens = 4096
+                            tempKvCache = true
+                            viewModel.updateAiConfig(
+                                tempProvider, tempApiKey, tempBaseUrl, tempModel, tempPrompt,
+                                tempTemp, tempPenalty, tempTopP, tempContextTokens, tempKvCache
+                            )
+                        }
+                    ) {
+                        Text("Reset Local", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+            if (presets.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                    presets.forEach { preset ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    viewModel.loadAiPreset(preset)
+                                    tempProvider = preset.provider
+                                    tempApiKey = preset.apiKey ?: ""
+                                    tempBaseUrl = preset.baseUrl
+                                    tempModel = preset.modelName
+                                    tempPrompt = preset.systemPrompt
+                                    tempTemp = preset.temperature
+                                    tempPenalty = preset.presencePenalty
+                                    tempTopP = preset.topP ?: 1.0f
+                                    tempContextTokens = preset.contextTokens ?: 2048
+                                    tempKvCache = preset.useKvCache ?: true
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(preset.name, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        "${preset.provider} · ${preset.modelName}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { viewModel.deleteAiPreset(preset.id) },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Delete preset", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(AppSpacing.sm))
+            }
+            if (showSavePresetDialog) {
+                AlertDialog(
+                    onDismissRequest = { showSavePresetDialog = false },
+                    title = { Text(stringResource(R.string.config_save_preset_title)) },
+                    text = {
+                        OutlinedTextField(
+                            value = presetName,
+                            onValueChange = { presetName = it },
+                            label = { Text(stringResource(R.string.config_preset_name_label)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            if (presetName.isNotBlank()) {
+                                viewModel.saveAiPreset(
+                                    name = presetName.trim(),
+                                    provider = tempProvider,
+                                    apiKey = tempApiKey,
+                                    baseUrl = tempBaseUrl,
+                                    modelName = tempModel,
+                                    systemPrompt = tempPrompt,
+                                    temperature = tempTemp,
+                                    presencePenalty = tempPenalty,
+                                    topP = tempTopP,
+                                    contextTokens = tempContextTokens,
+                                    useKvCache = tempKvCache
+                                )
+                                presetName = ""
+                                showSavePresetDialog = false
+                            }
+                        }) { Text(stringResource(R.string.config_save_button)) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showSavePresetDialog = false }) { Text(stringResource(R.string.config_cancel_button)) }
+                    }
+                )
+            }
+
             Button(
                 onClick = {
                     viewModel.updateAiConfig(
@@ -1265,6 +1421,34 @@ fun AiIntelligenceSection(viewModel: MainViewModel) {
                 Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(AppSpacing.sm))
                 Text("Save Advanced Settings")
+            }
+
+            Spacer(modifier = Modifier.height(AppSpacing.md))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            Spacer(modifier = Modifier.height(AppSpacing.sm))
+
+            val memoryEnabled by viewModel.memoryExtractionEnabled.collectAsStateWithLifecycle()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = AppSpacing.sm)) {
+                    Text(
+                        "Personal Memory & Insights",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        "Automatically extract commitments, decisions, conflicts, and timelines (works offline with a local model).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                    )
+                }
+                Switch(
+                    checked = memoryEnabled,
+                    onCheckedChange = { viewModel.setPersonalMemoryEnabled(it) }
+                )
             }
         }
     }
@@ -1536,12 +1720,24 @@ fun PrivacyVaultSection(
     val includeRecordings by backupDriveViewModel.includeRecordings.collectAsStateWithLifecycle()
     val isGoogleSignedIn by backupDriveViewModel.isGoogleSignedIn.collectAsStateWithLifecycle()
     val googleEmail by backupDriveViewModel.googleEmail.collectAsStateWithLifecycle()
+    val hasDriveBackupPassword by backupDriveViewModel.hasDriveBackupPassword.collectAsStateWithLifecycle()
+    val vaultSyncTreeUri by backupDriveViewModel.vaultSyncTreeUri.collectAsStateWithLifecycle()
+    val vaultSyncLastEpoch by backupDriveViewModel.vaultSyncLastEpoch.collectAsStateWithLifecycle()
+    val vaultSyncAutoEnabled by backupDriveViewModel.vaultSyncAutoEnabled.collectAsStateWithLifecycle()
+    val isVaultSyncing by backupDriveViewModel.isVaultSyncing.collectAsStateWithLifecycle()
+    val vaultSyncMessage by backupDriveViewModel.vaultSyncMessage.collectAsStateWithLifecycle()
+    val mcpServerEnabled by backupDriveViewModel.mcpServerEnabled.collectAsStateWithLifecycle()
+    val mcpAllowLan by backupDriveViewModel.mcpAllowLan.collectAsStateWithLifecycle()
+    val mcpAuthToken by backupDriveViewModel.mcpAuthToken.collectAsStateWithLifecycle()
+    val mcpStatus by backupDriveViewModel.mcpStatus.collectAsStateWithLifecycle()
     val ttsCacheBytes by viewModel.ttsCacheSizeBytes.collectAsStateWithLifecycle()
     val tempFilesBytes by viewModel.tempFilesSizeBytes.collectAsStateWithLifecycle()
 
     var showRestoreDialog by remember { mutableStateOf(false) }
     var restoreOverwrite by remember { mutableStateOf(true) }
     var showPurgeConfirmDialog by remember { mutableStateOf(false) }
+    var showDrivePasswordDialog by remember { mutableStateOf(false) }
+    var drivePasswordInput by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
         viewModel.refreshPrivacyCacheSizes()
@@ -1561,6 +1757,14 @@ fun PrivacyVaultSection(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
         backupDriveViewModel.handleGoogleSignInResult(result.data)
+    }
+
+    val vaultFolderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            backupDriveViewModel.connectVaultFolder(uri)
+        }
     }
 
     SettingsSectionCard(
@@ -1744,6 +1948,67 @@ fun PrivacyVaultSection(
                     Text(stringResource(R.string.settings_restore_drive), style = MaterialTheme.typography.labelSmall)
                 }
             }
+            Spacer(modifier = Modifier.height(AppSpacing.xs))
+            OutlinedButton(
+                onClick = {
+                    drivePasswordInput = ""
+                    showDrivePasswordDialog = true
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(AppSpacing.xs))
+                Text(
+                    if (hasDriveBackupPassword) "Change Drive Encryption Password" else "Set Drive Encryption Password",
+                    style = MaterialTheme.typography.labelSmall
+                )
+            }
+            if (!hasDriveBackupPassword) {
+                Text(
+                    text = "Required before syncing or auto-syncing backups to Google Drive.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+            if (showDrivePasswordDialog) {
+                AlertDialog(
+                    onDismissRequest = { showDrivePasswordDialog = false },
+                    title = { Text("Drive Backup Encryption Password") },
+                    text = {
+                        Column {
+                            Text(
+                                "Used to AES-256-GCM encrypt Google Drive backups before upload. Keep this password safe — it is required to restore.",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Spacer(modifier = Modifier.height(AppSpacing.sm))
+                            OutlinedTextField(
+                                value = drivePasswordInput,
+                                onValueChange = { drivePasswordInput = it },
+                                label = { Text("Encryption password") },
+                                singleLine = true,
+                                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                backupDriveViewModel.setDriveBackupPassword(drivePasswordInput)
+                                drivePasswordInput = ""
+                                showDrivePasswordDialog = false
+                            },
+                            enabled = drivePasswordInput.trim().length >= 8
+                        ) { Text("Save") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showDrivePasswordDialog = false }) {
+                            Text("Cancel")
+                        }
+                    }
+                )
+            }
         } else {
             OutlinedButton(
                 onClick = {
@@ -1758,6 +2023,224 @@ fun PrivacyVaultSection(
                 Icon(Icons.Default.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(AppSpacing.sm))
                 Text(stringResource(R.string.settings_sign_in))
+            }
+        }
+
+        Spacer(modifier = Modifier.height(AppSpacing.md))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        Spacer(modifier = Modifier.height(AppSpacing.md))
+
+        // SAF Standard Markdown Vault Sync (Obsidian / Syncthing Continuity)
+        Text(
+            text = "Markdown Vault Sync (Obsidian / Folder)",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary
+        )
+        Text(
+            text = "Two-way local sync of .md files with YAML frontmatter. Works completely offline, even in Local-Only Mode.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+        )
+        Spacer(modifier = Modifier.height(AppSpacing.sm))
+
+        if (vaultSyncTreeUri.isNullOrBlank()) {
+            OutlinedButton(
+                onClick = { vaultFolderPicker.launch(null) },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(AppSpacing.sm))
+                Text("Choose Vault Folder")
+            }
+        } else {
+            val folderLabel = remember(vaultSyncTreeUri) {
+                runCatching {
+                    android.net.Uri.parse(vaultSyncTreeUri).lastPathSegment?.substringAfterLast(':')
+                }.getOrNull()?.takeIf { it.isNotBlank() } ?: vaultSyncTreeUri.orEmpty()
+            }
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(AppSpacing.md)) {
+                    Text(
+                        text = "Folder: $folderLabel",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (vaultSyncLastEpoch > 0L) {
+                        val lastSyncedText = remember(vaultSyncLastEpoch) {
+                            java.text.SimpleDateFormat("MMM d, HH:mm", java.util.Locale.getDefault())
+                                .format(java.util.Date(vaultSyncLastEpoch))
+                        }
+                        Text(
+                            text = "Last synced: $lastSyncedText",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(AppSpacing.xs))
+            SettingToggle(
+                label = "Auto-sync on note save",
+                description = "Sync changes to the selected folder after saving notes",
+                checked = vaultSyncAutoEnabled,
+                onCheckedChange = { backupDriveViewModel.setVaultSyncAutoEnabled(it) }
+            )
+            Spacer(modifier = Modifier.height(AppSpacing.xs))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
+            ) {
+                Button(
+                    onClick = { backupDriveViewModel.syncMarkdownVaultNow() },
+                    enabled = !isVaultSyncing,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    if (isVaultSyncing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(Modifier.width(AppSpacing.xs))
+                    }
+                    Text(if (isVaultSyncing) "Syncing..." else "Sync Now")
+                }
+                OutlinedButton(
+                    onClick = { backupDriveViewModel.disconnectVaultFolder() },
+                    enabled = !isVaultSyncing,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Disconnect")
+                }
+            }
+        }
+        if (vaultSyncMessage.isNotBlank()) {
+            Spacer(modifier = Modifier.height(AppSpacing.xs))
+            Text(
+                text = vaultSyncMessage,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (vaultSyncMessage.contains("failed", ignoreCase = true) ||
+                    vaultSyncMessage.contains("lost", ignoreCase = true)
+                ) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+            )
+        }
+
+        Spacer(modifier = Modifier.height(AppSpacing.md))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        Spacer(modifier = Modifier.height(AppSpacing.md))
+
+        // Local MCP Server Mode (Authenticated Desktop AI Bridge)
+        val clipboardManager = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+        Text(
+            text = "Local MCP Server (Desktop AI Bridge)",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary
+        )
+        Text(
+            text = "Expose read-only grounded notes, commitments, decisions & dossiers to desktop AI assistants over authenticated loopback/USB or Wi-Fi LAN.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+        )
+        Spacer(modifier = Modifier.height(AppSpacing.xs))
+        SettingToggle(
+            label = "Enable Local MCP Server",
+            description = "Runs an authenticated read-only MCP endpoint while enabled",
+            checked = mcpServerEnabled,
+            onCheckedChange = { backupDriveViewModel.setMcpServerEnabled(it) }
+        )
+        SettingToggle(
+            label = "Allow Wi-Fi LAN Access",
+            description = if (isLocalOnlyMode) {
+                "Disabled while Local-Only Mode is active (USB adb forward over 127.0.0.1 stays available)"
+            } else {
+                "Bind to 0.0.0.0 so devices on your local Wi-Fi can connect with the Bearer token"
+            },
+            checked = mcpAllowLan && !isLocalOnlyMode,
+            onCheckedChange = { backupDriveViewModel.setMcpAllowLan(it) }
+        )
+        if (mcpServerEnabled || mcpStatus.isRunning) {
+            val activeUrl = if (mcpStatus.isRunning) mcpStatus.endpointUrl else "http://127.0.0.1:${mcpStatus.port}/mcp"
+            val maskedToken = remember(mcpAuthToken) {
+                if (mcpAuthToken.length >= 12) "${mcpAuthToken.take(6)}••••${mcpAuthToken.takeLast(4)}" else "••••••••"
+            }
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(AppSpacing.md), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = if (mcpStatus.isRunning) "Endpoint: $activeUrl" else "Starting MCP server...",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (!mcpAllowLan || isLocalOnlyMode) {
+                        Text(
+                            text = "USB tip: adb forward tcp:${mcpStatus.port} tcp:${mcpStatus.port}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+                        )
+                    }
+                    Text(
+                        text = "Bearer Token: $maskedToken",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                    )
+                    mcpStatus.error?.let { err ->
+                        Text(
+                            text = "Error: $err",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(AppSpacing.xs))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        val tok = backupDriveViewModel.ensureMcpToken()
+                        clipboardManager?.setPrimaryClip(
+                            android.content.ClipData.newPlainText("MCP Token", tok)
+                        )
+                        Toast.makeText(context, "Bearer token copied", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Copy Token", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = {
+                        backupDriveViewModel.rotateMcpToken()
+                        Toast.makeText(context, "Bearer token rotated", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Rotate", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                }
+                Button(
+                    onClick = {
+                        val cfg = backupDriveViewModel.getMcpDesktopConfigSnippet()
+                        clipboardManager?.setPrimaryClip(
+                            android.content.ClipData.newPlainText("MCP Config", cfg)
+                        )
+                        Toast.makeText(context, "Desktop config JSON copied", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Copy Config", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                }
             }
         }
 

@@ -47,7 +47,8 @@ fun MemoryInboxScreen(
     entityRepository: EntityRepository,
     onBack: () -> Unit,
     onOpenNote: (String) -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    embedded: Boolean = false
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
     val tabs = listOf(
@@ -58,11 +59,7 @@ fun MemoryInboxScreen(
         stringResource(R.string.inbox_tab_entities)
     )
 
-    com.noteflowai.app.ui.components.FreshScreen(
-        title = stringResource(R.string.nav_desc_memory_inbox),
-        onBack = onBack,
-        modifier = modifier
-    ) { padding ->
+    val bodyContent: @Composable (PaddingValues) -> Unit = { padding ->
         Column(modifier = Modifier.padding(padding)) {
             Text(
                 text = stringResource(R.string.inbox_subtitle),
@@ -90,6 +87,20 @@ fun MemoryInboxScreen(
                 3 -> QuestionsTab(memoryRepository, onOpenNote)
                 4 -> EntitiesTab(entityRepository, onOpenNote)
             }
+        }
+    }
+
+    if (embedded) {
+        Box(modifier = modifier.fillMaxSize()) {
+            bodyContent(PaddingValues(0.dp))
+        }
+    } else {
+        com.noteflowai.app.ui.components.FreshScreen(
+            title = stringResource(R.string.nav_desc_memory_inbox),
+            onBack = onBack,
+            modifier = modifier
+        ) { padding ->
+            bodyContent(padding)
         }
     }
 }

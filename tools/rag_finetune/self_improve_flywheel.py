@@ -179,7 +179,7 @@ def eval_failures_to_dpo_pairs(
 ) -> list[dict[str, Any]]:
     """Convert failed cases from `tools/rag_eval/run_eval.py` report.json into DPO pairs."""
     pairs: list[dict[str, Any]] = []
-    cases = report.get("cases") or []
+    cases = report.get("results") or report.get("cases") or []
     for case in cases:
         if case.get("passed", True):
             continue
@@ -258,8 +258,17 @@ def evaluate_promotion_gate(
     cand_summary = candidate_report.get("summary") or {}
     ship_gates = cand_summary.get("ship_gates") or {}
 
-    if ship_gates and not ship_gates.get("all_passed", False):
-        failed = [k for k, v in ship_gates.items() if k != "all_passed" and v is False]
+    if "all_ship_gates_passed" in cand_summary:
+        all_passed = bool(cand_summary.get("all_ship_gates_passed"))
+    elif "all_passed" in ship_gates:
+        all_passed = bool(ship_gates.get("all_passed"))
+    elif ship_gates:
+        all_passed = all(bool(v) for v in ship_gates.values())
+    else:
+        all_passed = True
+
+    if not all_passed:
+        failed = [k for k, v in ship_gates.items() if k != "all_passed" and not v]
         reasons.append(f"ship_gates_failed: {failed}")
 
     cand_rate = float(cand_summary.get("overall_pass_rate", 0.0))

@@ -38,7 +38,8 @@ class RagQueryCache(
         val queryEmbedding: List<Float>? = null,
         val createdAtMs: Long,
         val ttlMs: Long = DEFAULT_TTL_MS,
-        val attachmentSha256: String? = null
+        val attachmentSha256: String? = null,
+        val cachedSources: List<com.noteflowai.app.data.chat.RagSource> = emptyList()
     )
 
     data class CacheHit(
@@ -153,7 +154,8 @@ class RagQueryCache(
         sourceIds: List<String> = emptyList(),
         queryEmbedding: FloatArray? = null,
         ttlMs: Long = defaultTtlMs,
-        attachmentSha256: String? = null
+        attachmentSha256: String? = null,
+        cachedSources: List<com.noteflowai.app.data.chat.RagSource> = emptyList()
     ) {
         synchronized(lock) {
             val norm = normalizeQuery(query)
@@ -171,7 +173,8 @@ class RagQueryCache(
                 queryEmbedding = queryEmbedding?.toList(),
                 createdAtMs = clock(),
                 ttlMs = ttlMs,
-                attachmentSha256 = normMedia
+                attachmentSha256 = normMedia,
+                cachedSources = cachedSources
             )
 
             while (lru.size > maxEntries) {

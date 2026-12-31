@@ -9,8 +9,11 @@ import androidx.compose.runtime.Composable
  * feature showcase, and model download mini-tutorial experience.
  */
 @Composable
-fun OnboardingScreen(onDismiss: () -> Unit) {
-    IntroScreen(onComplete = onDismiss)
+fun OnboardingScreen(
+    onDismiss: () -> Unit,
+    onOpenAiSettings: (() -> Unit)? = null
+) {
+    IntroScreen(onComplete = onDismiss, onOpenAiSettings = onOpenAiSettings)
 }
 
 object OnboardingPrefs {

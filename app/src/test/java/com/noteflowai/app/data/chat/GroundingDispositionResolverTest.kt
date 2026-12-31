@@ -212,6 +212,18 @@ class GroundingDispositionResolverTest {
     }
 
     @Test
+    fun `empty claims with non-blank answer retries then falls back to unverified`() = runTest {
+        val resp = response(answer = "Claimed fact with no claims array.", claims = emptyList())
+        val validated = validated(resp, emptyList())
+
+        val attempt1 = resolver.resolve(validated, attempt = 1)
+        val attempt2 = resolver.resolve(validated, attempt = 2)
+
+        assertTrue(attempt1 is GroundingDisposition.RETRY)
+        assertTrue(attempt2 is GroundingDisposition.UNVERIFIED)
+    }
+
+    @Test
     fun `retry prompt is specific per spec`() = runTest {
         coEvery { embedder.isReady() } returns false
         val recCitations = listOf(reconciledCitation(citation("cite-1")))

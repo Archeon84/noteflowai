@@ -33,6 +33,8 @@ class MainActivityDeepLinkTest {
         assertEquals("GRAPH", parse("noteflowai://screen/graph"))
         assertEquals("CONFLICT_DETECTION", parse("noteflowai://screen/conflict"))
         assertEquals("WEEKLY_REVIEW", parse("noteflowai://screen/review"))
+        assertEquals("COMMITMENT_DASHBOARD", parse("noteflowai://screen/commitments"))
+        assertEquals("NEW_NOTE", parse("noteflowai://screen/new_note"))
     }
 
     @Test

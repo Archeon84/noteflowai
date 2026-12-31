@@ -76,7 +76,10 @@ object IntroPrefs {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun IntroScreen(onComplete: () -> Unit) {
+fun IntroScreen(
+    onComplete: () -> Unit,
+    onOpenAiSettings: (() -> Unit)? = null
+) {
     val totalPages = 4
     val pagerState = rememberPagerState(pageCount = { totalPages })
     val scope = rememberCoroutineScope()
@@ -107,7 +110,7 @@ fun IntroScreen(onComplete: () -> Unit) {
             when (page) {
                 0 -> IntroPageWelcome()
                 1 -> IntroPageFeatures()
-                2 -> IntroPageTutorial()
+                2 -> IntroPageTutorial(onOpenAiSettings = onOpenAiSettings)
                 3 -> IntroPagePermissions()
             }
         }
@@ -499,10 +502,10 @@ private fun IntroPageFeatures() {
 }
 
 /**
- * Page 2: Mini Tutorial on how to use the app by downloading LLM, Embedder, Reranker, and Whisper.
+ * Page 2: Simple 2-path AI setup (Private On-Device vs Own Cloud Key).
  */
 @Composable
-private fun IntroPageTutorial() {
+private fun IntroPageTutorial(onOpenAiSettings: (() -> Unit)? = null) {
     var visible by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { visible = true }
 
@@ -522,14 +525,14 @@ private fun IntroPageTutorial() {
                         modifier = Modifier.padding(horizontal = AppSpacing.sm, vertical = AppSpacing.xs)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Tune,
+                            imageVector = Icons.Default.AutoAwesome,
                             contentDescription = null,
                             modifier = Modifier.size(14.dp),
                             tint = MaterialTheme.colorScheme.onSecondaryContainer
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            text = "MINI TUTORIAL",
+                            text = "QUICK SETUP",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -539,14 +542,14 @@ private fun IntroPageTutorial() {
                 }
 
                 Text(
-                    text = stringResource(R.string.intro_tutorial_title),
+                    text = "Choose How Your AI Runs",
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center
                 )
                 Spacer(modifier = Modifier.height(AppSpacing.xs))
                 Text(
-                    text = stringResource(R.string.intro_tutorial_subtitle),
+                    text = "Start taking notes right away. Pick private on-device AI or connect your own cloud key anytime.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.68f),
                     textAlign = TextAlign.Center
@@ -554,55 +557,39 @@ private fun IntroPageTutorial() {
 
                 Spacer(modifier = Modifier.height(AppSpacing.xl))
 
-                // Model 1: LLM
                 ModelTutorialCard(
                     stepNumber = "1",
                     icon = Icons.Default.Memory,
-                    title = stringResource(R.string.intro_model_llm_title),
-                    badge = stringResource(R.string.intro_model_llm_badge),
-                    description = stringResource(R.string.intro_model_llm_desc),
-                    actionGuide = stringResource(R.string.intro_model_llm_action),
+                    title = "Private On-Device Mode",
+                    badge = "100% Offline",
+                    description = "Run offline Q&A, voice transcription, smart search, and automatic action-item tracking right on your phone. Nothing leaves your device.",
+                    actionGuide = "Download the recommended offline pack in Settings when you're on Wi-Fi.",
                     tagColor = MaterialTheme.colorScheme.primary
                 )
 
                 Spacer(modifier = Modifier.height(AppSpacing.md))
 
-                // Model 2: Embedder
                 ModelTutorialCard(
                     stepNumber = "2",
-                    icon = Icons.Default.Search,
-                    title = stringResource(R.string.intro_model_embed_title),
-                    badge = stringResource(R.string.intro_model_embed_badge),
-                    description = stringResource(R.string.intro_model_embed_desc),
-                    actionGuide = stringResource(R.string.intro_model_embed_action),
+                    icon = Icons.Default.Cloud,
+                    title = "Bring Your Own Cloud Key",
+                    badge = "Optional",
+                    description = "Connect Gemini, OpenAI, Claude, DeepSeek, or your local Ollama server whenever you want larger cloud reasoning models.",
+                    actionGuide = "Your API key stays encrypted on your device — never routed through third-party servers.",
                     tagColor = EntityTintTheme
                 )
 
-                Spacer(modifier = Modifier.height(AppSpacing.md))
-
-                // Model 3: Reranker
-                ModelTutorialCard(
-                    stepNumber = "3",
-                    icon = Icons.Default.FilterList,
-                    title = stringResource(R.string.intro_model_reranker_title),
-                    badge = stringResource(R.string.intro_model_reranker_badge),
-                    description = stringResource(R.string.intro_model_reranker_desc),
-                    actionGuide = stringResource(R.string.intro_model_reranker_action),
-                    tagColor = EntityTintAction
-                )
-
-                Spacer(modifier = Modifier.height(AppSpacing.md))
-
-                // Model 4: Whisper
-                ModelTutorialCard(
-                    stepNumber = "4",
-                    icon = Icons.Default.GraphicEq,
-                    title = stringResource(R.string.intro_model_whisper_title),
-                    badge = stringResource(R.string.intro_model_whisper_badge),
-                    description = stringResource(R.string.intro_model_whisper_desc),
-                    actionGuide = stringResource(R.string.intro_model_whisper_action),
-                    tagColor = EntityTintPerson
-                )
+                if (onOpenAiSettings != null) {
+                    Spacer(modifier = Modifier.height(AppSpacing.lg))
+                    Button(
+                        onClick = onOpenAiSettings,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(AppSpacing.sm))
+                        Text("Open AI Setup →")
+                    }
+                }
 
                 Spacer(modifier = Modifier.height(AppSpacing.md))
 

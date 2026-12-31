@@ -11,6 +11,7 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import androidx.sqlite.db.SupportSQLiteDatabase
 import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
+import java.io.File
 import java.security.SecureRandom
 import com.noteflowai.app.data.capture.RawCapture
 import com.noteflowai.app.data.capture.RawCaptureDao
@@ -26,6 +27,7 @@ import com.noteflowai.app.data.memory.dao.MemoryReviewItemDao
 import com.noteflowai.app.data.memory.dao.ProcessingStatusDao
 import com.noteflowai.app.data.memory.dao.SourceSegmentDao
 import com.noteflowai.app.data.memory.dao.TimelineEntryDao
+import com.noteflowai.app.data.memory.dao.VectorEmbeddingDao
 import com.noteflowai.app.data.memory.model.AnswerCitation
 import com.noteflowai.app.data.memory.model.Commitment
 import com.noteflowai.app.data.memory.model.Conflict
@@ -38,6 +40,7 @@ import com.noteflowai.app.data.memory.model.MemoryReviewItem
 import com.noteflowai.app.data.memory.model.ProcessingStatus
 import com.noteflowai.app.data.memory.model.SourceSegment
 import com.noteflowai.app.data.memory.model.TimelineEntry
+import com.noteflowai.app.data.memory.model.VectorEmbeddingEntity
 
 /**
  * Room database for the Personal Memory Layer.
@@ -69,9 +72,10 @@ import com.noteflowai.app.data.memory.model.TimelineEntry
         Conflict::class,
         ProcessingStatus::class,
         RawCapture::class,
-        TimelineEntry::class
+        TimelineEntry::class,
+        VectorEmbeddingEntity::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
@@ -90,9 +94,11 @@ abstract class MemoryDatabase : RoomDatabase() {
     abstract fun processingStatusDao(): ProcessingStatusDao
     abstract fun rawCaptureDao(): RawCaptureDao
     abstract fun timelineEntryDao(): TimelineEntryDao
+    abstract fun vectorEmbeddingDao(): VectorEmbeddingDao
 
     companion object {
         const val DATABASE_NAME = "noteflow_memory.db"
+        const val SCHEMA_VERSION = 10
 
         // Key under which the SQLCipher passphrase is stored in EncryptedSharedPreferences.
         private const val ENC_MEMORY_DB_PASSPHRASE = "enc_memory_db_passphrase"
@@ -276,6 +282,113 @@ abstract class MemoryDatabase : RoomDatabase() {
         fun getInstance(context: Context): MemoryDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: openDatabase(context.applicationContext).also { INSTANCE = it }
+            }
+        }
+
+        fun closeInstance() {
+            synchronized(this) {
+                runCatching { INSTANCE?.close() }
+                INSTANCE = null
+            }
+        }
+
+        /**
+         * Exports a portable plaintext SQLite snapshot of the encrypted memory database
+         * so backups survive cross-device/reinstall restores (each device has a unique
+         * Android Keystore SQLCipher passphrase). Callers must delete [destFile] after
+         * streaming it into the backup archive.
+         */
+        fun exportPortableSnapshot(context: Context, destFile: File): Boolean {
+            val dbFile = context.getDatabasePath(DATABASE_NAME)
+            if (!dbFile.exists() || dbFile.length() == 0L) return false
+            return synchronized(this) {
+                runCatching {
+                    val db = getInstance(context).openHelper.writableDatabase
+                    db.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
+                    if (destFile.exists()) destFile.delete()
+                    val escapedPath = destFile.absolutePath.replace("'", "''")
+                    db.execSQL("ATTACH DATABASE '$escapedPath' AS plaintext KEY ''")
+                    try {
+                        db.query("SELECT sqlcipher_export('plaintext')").use { it.moveToFirst() }
+                    } finally {
+                        runCatching { db.execSQL("DETACH DATABASE plaintext") }
+                    }
+                    destFile.exists() && destFile.length() > 0L
+                }.getOrElse {
+                    destFile.delete()
+                    false
+                }
+            }
+        }
+
+        /**
+         * Imports a portable plaintext SQLite snapshot into the local SQLCipher-encrypted
+         * memory database using this device's Keystore-backed passphrase.
+         */
+        fun importPortableSnapshot(context: Context, snapshotFile: File): Boolean {
+            if (!snapshotFile.exists() || snapshotFile.length() < 100L) return false
+            val header = ByteArray(16)
+            val validSqlite = runCatching {
+                java.io.FileInputStream(snapshotFile).use { it.read(header) == 16 } &&
+                    String(header, Charsets.US_ASCII) == "SQLite format 3\u0000"
+            }.getOrDefault(false)
+            if (!validSqlite) return false
+
+            return synchronized(this) {
+                runCatching {
+                    val appCtx = context.applicationContext
+                    // Close existing Room instance and clear DB + WAL + SHM cleanly
+                    runCatching { INSTANCE?.close() }
+                    INSTANCE = null
+
+                    val targetDb = appCtx.getDatabasePath(DATABASE_NAME)
+                    val targetWal = File("${targetDb.absolutePath}-wal")
+                    val targetShm = File("${targetDb.absolutePath}-shm")
+                    targetDb.parentFile?.mkdirs()
+
+                    // Re-encrypt snapshot into a fresh SQLCipher database file using local passphrase
+                    val tempEnc = File(appCtx.cacheDir, "memory_import_enc_${System.nanoTime()}.db")
+                    try {
+                        System.loadLibrary("sqlcipher")
+                        val pass = memoryDbPassphrase(appCtx)
+                        val plainDb = net.zetetic.database.sqlcipher.SQLiteDatabase.openDatabase(
+                            snapshotFile.absolutePath,
+                            "",
+                            null,
+                            net.zetetic.database.sqlcipher.SQLiteDatabase.OPEN_READWRITE,
+                            null
+                        )
+                        try {
+                            val ver = plainDb.version
+                            if (ver > SCHEMA_VERSION) return@synchronized false
+                            val escapedEnc = tempEnc.absolutePath.replace("'", "''")
+                            val hexKey = pass.joinToString("") { "%02x".format(it) }
+                            plainDb.execSQL("ATTACH DATABASE '$escapedEnc' AS encrypted KEY \"x'$hexKey'\"")
+                            try {
+                                plainDb.rawQuery("SELECT sqlcipher_export('encrypted')", null).use { it.moveToFirst() }
+                                plainDb.execSQL("PRAGMA encrypted.user_version = $ver")
+                            } finally {
+                                runCatching { plainDb.execSQL("DETACH DATABASE encrypted") }
+                            }
+                        } finally {
+                            plainDb.close()
+                        }
+
+                        targetWal.delete()
+                        targetShm.delete()
+                        if (targetDb.exists()) targetDb.delete()
+                        if (!tempEnc.renameTo(targetDb)) {
+                            tempEnc.copyTo(targetDb, overwrite = true)
+                            tempEnc.delete()
+                        }
+
+                        // Verify Room opens and migrates cleanly
+                        INSTANCE = openDatabase(appCtx)
+                        true
+                    } finally {
+                        if (tempEnc.exists()) tempEnc.delete()
+                    }
+                }.getOrDefault(false)
             }
         }
 
@@ -555,6 +668,32 @@ abstract class MemoryDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `vector_embeddings` (
+                        `id` TEXT NOT NULL,
+                        `ownerType` TEXT NOT NULL,
+                        `ownerId` TEXT NOT NULL,
+                        `sourceId` TEXT NOT NULL,
+                        `chunkIndex` INTEGER NOT NULL,
+                        `lastModifiedEpoch` INTEGER NOT NULL,
+                        `fingerprint` TEXT NOT NULL,
+                        `dimensions` INTEGER NOT NULL,
+                        `scale` REAL NOT NULL,
+                        `norm` REAL NOT NULL,
+                        `quantizedVector` BLOB NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_vector_embeddings_ownerType_fingerprint` ON `vector_embeddings` (`ownerType`, `fingerprint`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_vector_embeddings_ownerType_sourceId` ON `vector_embeddings` (`ownerType`, `sourceId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_vector_embeddings_ownerType_ownerId` ON `vector_embeddings` (`ownerType`, `ownerId`)")
+            }
+        }
+
         private fun buildDatabase(context: Context): MemoryDatabase {
             // SQLCipher must be loaded before any encrypted database opens.
             System.loadLibrary("sqlcipher")
@@ -564,7 +703,7 @@ abstract class MemoryDatabase : RoomDatabase() {
                 DATABASE_NAME
             )
                 .openHelperFactory(SupportOpenHelperFactory(memoryDbPassphrase(context)))
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
                 .build()
         }
 

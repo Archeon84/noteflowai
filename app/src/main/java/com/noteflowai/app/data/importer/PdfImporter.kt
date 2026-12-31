@@ -1,16 +1,12 @@
 package com.noteflowai.app.data.importer
 
 import android.content.Context
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
 import com.tom_roush.pdfbox.rendering.PDFRenderer
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.io.InputStream
 
@@ -146,45 +142,37 @@ class PdfImporter(
         val stripper = PDFTextStripper()
         val pageOutputs = mutableListOf<String>()
         var renderer: PDFRenderer? = null
-        var recognizer: com.google.mlkit.vision.text.TextRecognizer? = null
         var ocrPagesAttempted = 0
 
-        try {
-            for (pageNum in 1..totalPages) {
-                stripper.startPage = pageNum
-                stripper.endPage = pageNum
-                val pageText = stripper.getText(document).trim()
-                if (pageText.length >= MIN_PAGE_TEXT_CHARS) {
-                    pageOutputs.add("--- Page $pageNum ---\n$pageText")
-                    continue
-                }
+        for (pageNum in 1..totalPages) {
+            stripper.startPage = pageNum
+            stripper.endPage = pageNum
+            val pageText = stripper.getText(document).trim()
+            if (pageText.length >= MIN_PAGE_TEXT_CHARS) {
+                pageOutputs.add("--- Page $pageNum ---\n$pageText")
+                continue
+            }
 
-                // Hybrid per-page OCR fallback for scanned/image-only pages
-                var finalPageText = pageText
-                if (ocrPagesAttempted < MAX_OCR_FALLBACK_PAGES) {
-                    ocrPagesAttempted++
-                    val ocrText = runCatching {
-                        val r = renderer ?: PDFRenderer(document).also { renderer = it }
-                        val rec = recognizer ?: TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-                            .also { recognizer = it }
-                        val bmp = r.renderImageWithDPI(pageNum - 1, OCR_RENDER_DPI)
-                        try {
-                            val visionText = rec.process(InputImage.fromBitmap(bmp, 0)).await()
-                            visionText.text.trim()
-                        } finally {
-                            runCatching { bmp.recycle() }
-                        }
-                    }.getOrNull().orEmpty()
-                    if (ocrText.length > finalPageText.length) {
-                        finalPageText = ocrText
+            // Hybrid per-page multi-script OCR fallback for scanned/image-only pages
+            var finalPageText = pageText
+            if (ocrPagesAttempted < MAX_OCR_FALLBACK_PAGES) {
+                ocrPagesAttempted++
+                val ocrText = runCatching {
+                    val r = renderer ?: PDFRenderer(document).also { renderer = it }
+                    val bmp = r.renderImageWithDPI(pageNum - 1, OCR_RENDER_DPI)
+                    try {
+                        OcrScriptHelper.recognizeMultiScript(bmp)
+                    } finally {
+                        runCatching { bmp.recycle() }
                     }
-                }
-                if (finalPageText.isNotBlank()) {
-                    pageOutputs.add("--- Page $pageNum ---\n$finalPageText")
+                }.getOrNull().orEmpty()
+                if (ocrText.length > finalPageText.length) {
+                    finalPageText = ocrText
                 }
             }
-        } finally {
-            runCatching { recognizer?.close() }
+            if (finalPageText.isNotBlank()) {
+                pageOutputs.add("--- Page $pageNum ---\n$finalPageText")
+            }
         }
 
         return pageOutputs.joinToString("\n\n").trim()

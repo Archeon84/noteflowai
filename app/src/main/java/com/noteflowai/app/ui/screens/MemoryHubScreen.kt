@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.filled.AccountTree
+import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Insights
@@ -144,6 +145,18 @@ fun MemoryHubScreen(
 
             // 3. ACTION & INTELLIGENCE
             SectionHeader(stringResource(R.string.memory_hub_section_actions))
+
+            val totalActionItems = pendingReview + activeCommitments + pendingConflicts
+            MemoryHubCard(
+                icon = Icons.Default.Dashboard,
+                title = "Action Center",
+                description = "Triage inbox, commitments, decisions & conflicts in one place",
+                iconColor = MaterialTheme.colorScheme.primary,
+                badgeText = if (totalActionItems > 0) "$totalActionItems open" else null,
+                badgeContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                badgeContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                onClick = { onNavigate(Screen.ACTION_CENTER) }
+            )
 
             MemoryHubCard(
                 icon = Icons.Default.Inventory2,

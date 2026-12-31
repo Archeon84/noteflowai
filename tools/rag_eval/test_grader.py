@@ -5,9 +5,19 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
-from grader import grade_case, load_jsonl, parse_create_note, parse_slide_outline, summarize_results
+from grader import (
+    compute_retrieval_metrics,
+    grade_case,
+    is_refusal,
+    load_jsonl,
+    parse_create_note,
+    parse_slide_outline,
+    summarize_results,
+)
+from e2e_retriever_eval import evaluate_retrieval
 
 CASES_PATH = Path(__file__).parent / "cases.jsonl"
+BENCH_200_PATH = Path(__file__).parent / "benchmark_200_e2e.jsonl"
 
 
 class GraderTests(unittest.TestCase):
@@ -101,6 +111,56 @@ class GraderTests(unittest.TestCase):
         self.assertEqual(summary["passed"], 2)
         self.assertEqual(summary["metrics"]["verbatim_exact"], 1.0)
         self.assertEqual(summary["metrics"]["citations_in_bounds"], 1.0)
+
+    def test_expected_refuse_and_cjk_markers_work_across_categories(self) -> None:
+        self.assertTrue(is_refusal("抱歉，笔记中没有相关信息。"))
+        self.assertTrue(is_refusal("Not explicitly stated in your notes."))
+        self.assertTrue(is_refusal("該当する記載がありません。"))
+
+        cjk_refuse_case = {
+            "id": "custom_refuse",
+            "category": "cjk_multilingual_rag",
+            "mode": "NOTES_RAG",
+            "system": "",
+            "user": "护照号码是什么？",
+            "expect": {"should_refuse": True},
+        }
+        answerable_case = {
+            "id": "custom_answer",
+            "category": "refusal_and_partial",
+            "mode": "NOTES_RAG",
+            "system": "",
+            "user": "Budget?",
+            "expect": {"should_refuse": False, "must_contain": ["100"]},
+        }
+        r_ref = grade_case(cjk_refuse_case, "笔记中没有相关信息。")
+        r_ans = grade_case(answerable_case, "Budget is 100 [1].")
+        summary = summarize_results([r_ref, r_ans])
+        self.assertEqual(summary["metrics"]["refusal_recall"], 1.0)
+        self.assertEqual(summary["metrics"]["false_refusal_rate"], 0.0)
+
+    def test_retrieval_metrics_and_benchmark_220_integrity(self) -> None:
+        m = compute_retrieval_metrics(["a", "b"], ["x", "a", "y", "b", "z"])
+        self.assertEqual(m["recall_at_3"], 0.5)
+        self.assertEqual(m["recall_at_5"], 1.0)
+        self.assertEqual(m["mrr"], 0.5)
+        self.assertGreater(m["ndcg_at_5"], 0.6)
+
+        bench = load_jsonl(BENCH_200_PATH)
+        self.assertEqual(len(bench), 220)
+        ids = [c["id"] for c in bench]
+        self.assertEqual(len(ids), len(set(ids)))
+
+        starter_text = CASES_PATH.read_text(encoding="utf-8")
+        for c in bench:
+            corpus_ids = {d["id"] for d in c.get("corpus", [])}
+            for gid in c.get("gold_doc_ids", []):
+                self.assertIn(gid, corpus_ids, f"Gold doc {gid} missing in {c['id']}")
+        for reserved in ("ZephyrCore", "HarborMesh", "Tariq Halim", "Mei-Ling Chow"):
+            self.assertNotIn(reserved, starter_text)
+
+        ret = evaluate_retrieval(bench)
+        self.assertGreaterEqual(ret["recall_at_5"], 0.90, f"Low Recall@5: {ret}")
 
 
 if __name__ == "__main__":

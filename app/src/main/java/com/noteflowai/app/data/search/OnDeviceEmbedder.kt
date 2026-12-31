@@ -6,6 +6,8 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.URL
@@ -33,17 +35,28 @@ class OnDeviceEmbedder {
         private const val VOCAB_FILE = "tokenizer.json"
         private const val MODEL_URL = "https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2/resolve/main/onnx/model_qint8_arm64.onnx"
         private const val VOCAB_URL = "https://huggingface.co/sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2/resolve/main/tokenizer.json"
-        private const val MAX_SEQ_LENGTH = 256
+        private const val MAX_SEQ_LENGTH = SentencePieceUnigramTokenizer.MAX_LENGTH
         private const val DIMENSIONS = 384
         // Sanity floors (well below real sizes: ~120MB model, multi-MB
         // vocab) that prove a download completed instead of truncating.
         private const val MIN_MODEL_BYTES = 50L * 1024 * 1024
         private const val MIN_VOCAB_BYTES = 1024L * 1024
+
+        @Volatile
+        private var INSTANCE: OnDeviceEmbedder? = null
+
+        fun getInstance(): OnDeviceEmbedder {
+            return INSTANCE ?: synchronized(this) {
+                INSTANCE ?: OnDeviceEmbedder().also { INSTANCE = it }
+            }
+        }
     }
 
     private var env: OrtEnvironment? = null
     private var session: OrtSession? = null
     private var tokenizer: SentencePieceUnigramTokenizer? = null
+    private val initMutex = Mutex()
+    @Volatile
     private var initialized = false
 
     /**
@@ -52,6 +65,8 @@ class OnDeviceEmbedder {
      */
     suspend fun initialize(context: Context): Boolean = withContext(Dispatchers.IO) {
         if (initialized) return@withContext true
+        initMutex.withLock {
+            if (initialized) return@withContext true
 
         try {
             val modelDir = File(context.filesDir, MODEL_DIR)
@@ -105,6 +120,7 @@ class OnDeviceEmbedder {
             Log.e(TAG, "Failed to initialize on-device embedder: ${e.message}")
             false
         }
+        }
     }
 
     /**
@@ -121,14 +137,14 @@ class OnDeviceEmbedder {
             val tokens = tokenize(text)
             if (tokens.isEmpty()) return@withContext null
 
-            // Create input tensors. The all-MiniLM-L6-v2 ONNX export declares its
-            // input_ids/attention_mask/token_type_ids as int64, so feed LongBuffer;
-            // int32 inputs are rejected with ORT_INVALID_ARGUMENT.
-            val inputIds = LongArray(MAX_SEQ_LENGTH)
-            val attentionMask = LongArray(MAX_SEQ_LENGTH)
-            val tokenTypeIds = LongArray(MAX_SEQ_LENGTH)
+            // Dynamically size tensors to the actual token count (capped at MAX_SEQ_LENGTH=128)
+            // so short inputs never waste attention FLOPs on trailing pad tokens.
+            val seqLen = tokens.size.coerceAtMost(MAX_SEQ_LENGTH)
+            val inputIds = LongArray(seqLen)
+            val attentionMask = LongArray(seqLen)
+            val tokenTypeIds = LongArray(seqLen)
 
-            for (i in tokens.indices.take(MAX_SEQ_LENGTH)) {
+            for (i in 0 until seqLen) {
                 inputIds[i] = tokens[i].toLong()
                 attentionMask[i] = 1L
                 tokenTypeIds[i] = 0L
@@ -141,19 +157,19 @@ class OnDeviceEmbedder {
             val inputIdsTensor = OnnxTensor.createTensor(
                 env!!,
                 LongBuffer.wrap(inputIds),
-                longArrayOf(1, MAX_SEQ_LENGTH.toLong())
+                longArrayOf(1, seqLen.toLong())
             )
             val pooled: FloatArray = try {
                 val attentionMaskTensor = OnnxTensor.createTensor(
                     env!!,
                     LongBuffer.wrap(attentionMask),
-                    longArrayOf(1, MAX_SEQ_LENGTH.toLong())
+                    longArrayOf(1, seqLen.toLong())
                 )
                 try {
                     val tokenTypeIdsTensor = OnnxTensor.createTensor(
                         env!!,
                         LongBuffer.wrap(tokenTypeIds),
-                        longArrayOf(1, MAX_SEQ_LENGTH.toLong())
+                        longArrayOf(1, seqLen.toLong())
                     )
                     try {
                         val inputMap = mapOf(
@@ -167,7 +183,7 @@ class OnDeviceEmbedder {
                         try {
                             // Extract last_hidden_state (shape: [1, seq_len, 384])
                             val outputTensor = output[0].value as Array<Array<FloatArray>>
-                            poolAndNormalize(outputTensor[0], attentionMask)
+                            poolAndNormalize(outputTensor[0], attentionMask, seqLen)
                         } finally {
                             output.close()
                         }
@@ -192,10 +208,11 @@ class OnDeviceEmbedder {
      * Mean-pool sequence hidden states over non-padding tokens, then L2
      * normalize. Pure function extracted for the scoped-tensor path above.
      */
-    private fun poolAndNormalize(hiddenStates: Array<FloatArray>, attentionMask: LongArray): FloatArray {
+    private fun poolAndNormalize(hiddenStates: Array<FloatArray>, attentionMask: LongArray, seqLen: Int): FloatArray {
         val maskSum = attentionMask.sum().coerceAtLeast(1L)
         val pooled = FloatArray(DIMENSIONS)
-        for (i in 0 until MAX_SEQ_LENGTH) {
+        val limit = seqLen.coerceAtMost(hiddenStates.size).coerceAtMost(attentionMask.size)
+        for (i in 0 until limit) {
             if (attentionMask[i] == 1L) {
                 for (d in 0 until DIMENSIONS) {
                     pooled[d] += hiddenStates[i][d]
@@ -220,6 +237,17 @@ class OnDeviceEmbedder {
      * Check if the model is ready (downloaded and initialized).
      */
     fun isReady(): Boolean = initialized
+
+    /**
+     * Check if the model and tokenizer files are already present on disk.
+     */
+    fun isModelDownloaded(context: Context): Boolean {
+        val modelDir = File(context.filesDir, MODEL_DIR)
+        val modelFile = File(modelDir, MODEL_FILE)
+        val vocabFile = File(modelDir, VOCAB_FILE)
+        return modelFile.exists() && modelFile.length() >= MIN_MODEL_BYTES &&
+            vocabFile.exists() && vocabFile.length() >= MIN_VOCAB_BYTES
+    }
 
     /**
      * Release resources.

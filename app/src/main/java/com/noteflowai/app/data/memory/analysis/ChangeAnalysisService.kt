@@ -48,7 +48,7 @@ class ChangeAnalysisService(
         SettingsManager.getInstance(context),
         MemoryDatabase.getInstance(context).entityDao(),
         MemoryDatabase.getInstance(context).entityMentionDao(),
-        liteRtInferenceManager ?: com.noteflowai.app.data.LiteRtInferenceManager(context)
+        liteRtInferenceManager ?: com.noteflowai.app.data.LiteRtInferenceManager.getInstance(context)
     )
 
     private val gson = Gson()

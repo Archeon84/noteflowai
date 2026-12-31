@@ -111,7 +111,8 @@ class MemoryRebuildWorker(
             memoryRepository: MemoryRepository = MemoryRepository(db),
             isStopped: () -> Boolean = { false },
             setProgress: suspend (done: Int, total: Int) -> Unit = { _, _ -> },
-            rebuildStartTime: Long = 0L
+            rebuildStartTime: Long = 0L,
+            onPruneEmbeddings: (suspend (sourceId: String) -> Unit)? = null
         ): Result {
         if (notes.isEmpty()) {
             setProgress(0, 0)
@@ -149,6 +150,7 @@ class MemoryRebuildWorker(
                 // and review items). Attempt history is preserved so a poison
                 // source still trips MAX_ATTEMPTS instead of looping forever.
                 memoryRepository.resetSourceForRebuild(note.fileName, SourceType.NOTE)
+                runCatching { onPruneEmbeddings?.invoke(note.fileName) }
                 pipeline.processSource(note.fileName, SourceType.NOTE)
             } catch (t: Throwable) {
                 SafeLogger.w(
@@ -220,7 +222,11 @@ class MemoryRebuildWorker(
                 db = db,
                 isStopped = { isStopped },
                 setProgress = { done, total -> setProgress(workDataOf(KEY_DONE to done, KEY_TOTAL to total)) },
-                rebuildStartTime = rebuildStartTime
+                rebuildStartTime = rebuildStartTime,
+                onPruneEmbeddings = { sourceId ->
+                    com.noteflowai.app.data.memory.pipeline.SegmentEmbeddingService
+                        .getInstance(applicationContext).pruneForSource(sourceId, emptySet())
+                }
             )
         } catch (t: Throwable) {
             SafeLogger.e(

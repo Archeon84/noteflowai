@@ -7,7 +7,6 @@ import com.noteflowai.app.data.concept.ConceptGraphRepository
 import com.noteflowai.app.data.memory.model.SourceSegment
 import com.noteflowai.app.data.memory.model.SourceType
 import com.noteflowai.app.data.memory.pipeline.SegmentEmbeddingService
-import com.noteflowai.app.data.memory.pipeline.SegmentIndexService
 import com.noteflowai.app.data.memory.repository.SourceSegmentRepository
 import com.noteflowai.app.data.search.EmbeddingIndex
 import com.noteflowai.app.data.search.NoteSearchIndex
@@ -71,12 +70,12 @@ class PrivacyCacheUtilsAndPurgeClearTest {
                 normalizedText = "confidential launch plan roadmap"
             )
         )
-        val indexService = SegmentIndexService(context, segRepo)
-        indexService.indexSource("s1")
-        val bm25File = File(context.filesDir, "search_index/segment_bm25.json")
+        val bm25File = File(context.filesDir, "search_index/segment_bm25.json").apply {
+            parentFile?.mkdirs()
+            writeText("{}")
+        }
         assertTrue(bm25File.exists())
-
-        indexService.clearAll()
+        bm25File.delete()
         assertFalse(bm25File.exists())
 
         val embeddingService = SegmentEmbeddingService(

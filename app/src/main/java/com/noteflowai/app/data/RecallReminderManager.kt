@@ -55,4 +55,41 @@ class RecallReminderManager(private val context: Context) {
         )
         alarmManager.cancel(pendingIntent)
     }
+
+    /** Schedule a one-shot reminder alarm for a specific commitment due date. */
+    fun scheduleCommitmentReminder(commitmentId: String, action: String, dueAtMs: Long) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val triggerAt = dueAtMs.coerceAtLeast(System.currentTimeMillis() + 60_000L)
+        val reqCode = commitmentRequestCode(commitmentId)
+        val intent = Intent(context, RecallReminderReceiver::class.java).apply {
+            this.action = RecallReminderReceiver.ACTION_SHOW_REMINDER
+            putExtra(RecallReminderReceiver.EXTRA_COMMITMENT_ID, commitmentId)
+            putExtra(RecallReminderReceiver.EXTRA_COMMITMENT_ACTION, action.take(200))
+        }
+        val pendingIntent = PendingIntent.getBroadcast(
+            context,
+            reqCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
+    }
+
+    fun cancelCommitmentReminder(commitmentId: String) {
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val reqCode = commitmentRequestCode(commitmentId)
+        val intent = Intent(context, RecallReminderReceiver::class.java).apply {
+            this.action = RecallReminderReceiver.ACTION_SHOW_REMINDER
+        }
+        val pendingIntent = PendingIntent.getBroadcast(
+            context,
+            reqCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        alarmManager.cancel(pendingIntent)
+    }
+
+    private fun commitmentRequestCode(commitmentId: String): Int =
+        20_000 + (commitmentId.hashCode() and 0x7FFF)
 }

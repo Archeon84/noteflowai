@@ -90,7 +90,7 @@ class PreCallRefuserTest {
     @Test
     fun `T3 conflict detector returns conflicts returns REFUSE with conflict template`() {
         val config = RetrievalConfig()
-        val results = listOf(retrieval("seg-1", score = 0.9f))
+        val results = listOf(retrieval("seg-1", score = 0.9f, sourceId = "note1.md"))
         val conflict = ConflictDetector.ConflictResult(
             concept = "supplier",
             noteA = "note1.md",
@@ -107,6 +107,25 @@ class PreCallRefuserTest {
         val refuse = decision as PreCallDecision.REFUSE
         assertEquals(PreCallDecision.RefusalReason.T3_CONFLICT, refuse.reason)
         assertTrue(refuse.message.contains("1 notes mentioning this, but they conflict"))
+    }
+
+    @Test
+    fun `T3 unrelated vault conflict does not refuse retrieved query`() {
+        val config = RetrievalConfig()
+        val results = listOf(retrieval("seg-1", score = 0.9f, sourceId = "budget.md"))
+        val unrelatedConflict = ConflictDetector.ConflictResult(
+            concept = "lunch",
+            noteA = "lunch1.md",
+            noteB = "lunch2.md",
+            contextA = "great lunch",
+            contextB = "issue with lunch",
+            reason = "Unrelated sentiment conflict"
+        )
+        coEvery { conflictDetector.findConflicts(maxResults = 3) } returns listOf(unrelatedConflict)
+
+        val decision = refuser.decide(results, config)
+
+        assertTrue(decision is PreCallDecision.PROCEED)
     }
 
     @Test
@@ -137,7 +156,7 @@ class PreCallRefuserTest {
     @Test
     fun `conflict template includes correct conflict count`() {
         val config = RetrievalConfig()
-        val results = listOf(retrieval("seg-1", score = 0.9f))
+        val results = listOf(retrieval("seg-1", score = 0.9f, sourceId = "a"))
         val conflicts = listOf(
             ConflictDetector.ConflictResult("c", "a", "b", "ca", "cb", "r"),
             ConflictDetector.ConflictResult("c", "a", "b", "ca", "cb", "r")

@@ -155,29 +155,11 @@ fun KnowledgeGraphScreen(
                 .padding(padding)
         ) {
             Spacer(modifier = Modifier.height(AppSpacing.xs))
-            if (isCanvasMode && visibleNodes.isNotEmpty()) {
-                Text(
-                    text = stringResource(R.string.graph_canvas_hint),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
-                    modifier = Modifier.padding(horizontal = AppSpacing.lg, vertical = 2.dp)
-                )
-            }
-            Spacer(modifier = Modifier.height(AppSpacing.xs))
             Box(modifier = Modifier.padding(horizontal = AppSpacing.lg)) {
                 FreshSearchField(
                     value = query,
                     onValueChange = { query = it },
                     placeholder = stringResource(R.string.graph_search_hint)
-                )
-            }
-            Spacer(modifier = Modifier.height(AppSpacing.xs))
-            if (isCanvasMode && visibleNodes.isNotEmpty()) {
-                Text(
-                    text = stringResource(R.string.graph_canvas_hint),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
-                    modifier = Modifier.padding(horizontal = AppSpacing.lg, vertical = 2.dp)
                 )
             }
             Spacer(modifier = Modifier.height(AppSpacing.xs))

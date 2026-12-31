@@ -65,7 +65,7 @@ fun ChangeAnalysisScreen(
     val service = remember {
         ChangeAnalysisService(
             context = context,
-            liteRtInferenceManager = com.noteflowai.app.data.LiteRtInferenceManager(context)
+            liteRtInferenceManager = com.noteflowai.app.data.LiteRtInferenceManager.getInstance(context)
         )
     }
     val dateFormat = remember { SimpleDateFormat("MMM d, yyyy", Locale.getDefault()) }

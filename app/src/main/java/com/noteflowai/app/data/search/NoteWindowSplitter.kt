@@ -162,7 +162,7 @@ private fun mergeTinySections(
     return merged
 }
 
-private fun splitWithHeader(
+internal fun splitWithHeader(
     text: String,
     header: String,
     windowChars: Int,
@@ -181,8 +181,19 @@ private fun splitWithHeader(
     for (para in paragraphs) {
         var rest = para
         while (rest.length > bodyBudget) {
-            val cut = rest.lastIndexOf(' ', bodyBudget).takeIf { it > bodyBudget / 2 }
-                ?: bodyBudget
+            val spaceCut = rest.lastIndexOf(' ', bodyBudget).takeIf { it > bodyBudget / 2 }
+            val cjkCut = if (spaceCut == null) {
+                var found = -1
+                for (i in bodyBudget downTo (bodyBudget / 2 + 1)) {
+                    val ch = rest[i - 1]
+                    if (ch == '。' || ch == '！' || ch == '？' || ch == '，' || ch == '、' || ch == '\n') {
+                        found = i
+                        break
+                    }
+                }
+                found.takeIf { it > 0 }
+            } else null
+            val cut = spaceCut ?: cjkCut ?: bodyBudget
             pieces.add(rest.substring(0, cut).trim())
             rest = rest.substring(cut).trim()
         }
@@ -224,7 +235,7 @@ fun splitIntoSentenceSubWindows(
     if (clean.isEmpty()) return emptyList()
     if (clean.length <= maxSubChars) return listOf(clean)
 
-    val sentences = clean.split(Regex("(?<=[.!?。！？\\n])\\s+"))
+    val sentences = clean.split(Regex("(?<=[。！？])|(?<=[.!?\\n])\\s+"))
         .map { it.trim() }
         .filter { it.isNotEmpty() }
 

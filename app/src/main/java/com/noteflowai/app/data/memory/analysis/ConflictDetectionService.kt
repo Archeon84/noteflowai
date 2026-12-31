@@ -230,29 +230,30 @@ class ConflictDetectionService(
         val byProject = activeCommitments.filter { it.projectEntityId != null }
             .groupBy { it.projectEntityId }
 
-        for ((projectId, commitments) in byProject) {
-            if (commitments.size < 2) continue
-
-            // Check for different due dates on same project
+        for ((_, commitments) in byProject) {
             val withDueDates = commitments.filter { it.dueAt != null }
-            if (withDueDates.size >= 2) {
-                val deadlines = withDueDates.map { it.dueAt!! }.distinct()
-                if (deadlines.size > 1) {
-                    // Sorted: the dedup key is order-sensitive JSON, so DB
-                    // ordering must not produce a "new" conflict per run.
-                    val orderedIds = withDueDates.map { it.id }.sorted()
-                    val orderedSegments = withDueDates.map { it.sourceSegmentId }.sorted()
-                    val conflict = Conflict(
-                        id = UUID.randomUUID().toString(),
-                        conflictType = "DEADLINE_CONFLICT",
-                        objectIds = gson.toJson(orderedIds),
-                        sourceSegmentIds = gson.toJson(orderedSegments),
-                        firstObservedAt = withDueDates.minOf { it.createdAt },
-                        latestObservedAt = withDueDates.maxOf { it.updatedAt },
-                        confidence = 0.6f,
-                        status = ConflictStatus.PENDING
-                    )
-                    conflicts.add(conflict)
+            if (withDueDates.size < 2) continue
+
+            // Compare pairwise within the project: only flag conflicting due dates
+            // when the two commitments actually refer to similar actions.
+            for (i in withDueDates.indices) {
+                val a = withDueDates[i]
+                for (j in i + 1 until withDueDates.size) {
+                    val b = withDueDates[j]
+                    if (a.dueAt != b.dueAt && areSimilarActions(a.action, b.action)) {
+                        conflicts.add(
+                            Conflict(
+                                id = UUID.randomUUID().toString(),
+                                conflictType = "DEADLINE_CONFLICT",
+                                objectIds = stableIdPair(a.id, b.id),
+                                sourceSegmentIds = stableSegmentPair(a.sourceSegmentId, b.sourceSegmentId),
+                                firstObservedAt = minOf(a.createdAt, b.createdAt),
+                                latestObservedAt = maxOf(a.updatedAt, b.updatedAt),
+                                confidence = 0.6f,
+                                status = ConflictStatus.PENDING
+                            )
+                        )
+                    }
                 }
             }
         }

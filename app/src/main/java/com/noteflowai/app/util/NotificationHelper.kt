@@ -20,10 +20,12 @@ object NotificationHelper {
     const val CHANNEL_RECORDING = "recording_channel"
     const val CHANNEL_RECALL = "recall_reminders"
     const val CHANNEL_DIGEST = "daily_digest"
+    const val CHANNEL_MCP_SERVER = "mcp_server_channel"
 
     const val NOTIFICATION_ID_RECORDING = 1
     const val NOTIFICATION_ID_RECALL = 2
     const val NOTIFICATION_ID_DIGEST = 3
+    const val NOTIFICATION_ID_MCP_SERVER = 4
 
     /**
      * Initializes all notification channels with appropriate user-facing names,
@@ -65,7 +67,17 @@ object NotificationHelper {
             setShowBadge(true)
         }
 
-        manager.createNotificationChannels(listOf(recordingChannel, recallChannel, digestChannel))
+        // 4. Local MCP Server Channel (Low importance)
+        val mcpChannel = NotificationChannel(
+            CHANNEL_MCP_SERVER,
+            "Local MCP Server",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "Shows status and Stop button while local desktop AI bridge is active"
+            setShowBadge(false)
+        }
+
+        manager.createNotificationChannels(listOf(recordingChannel, recallChannel, digestChannel, mcpChannel))
     }
 
     /**

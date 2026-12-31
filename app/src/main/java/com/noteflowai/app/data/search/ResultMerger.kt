@@ -17,6 +17,21 @@ class ResultMerger(
         private const val NEIGHBOR_EXPAND_LIMIT = 5
         private const val NEIGHBOR_SCORE_FACTOR = 0.4f
         private const val FINAL_CONTEXT_LIMIT = 8
+        private val SYNTHETIC_CONTEXT_TYPES = setOf("entity_context", "timeline_context")
+
+        /**
+         * Skip expensive cross-encoder inference when <=1 candidate remains or
+         * when both BM25 and dense vector agree strongly on a clear top-1 winner.
+         */
+        internal fun shouldSkipReranker(candidates: List<RetrievalResult>): Boolean {
+            if (candidates.size <= 1) return true
+            val top1 = candidates[0]
+            val top2 = candidates[1]
+            return top1.bm25Score != null &&
+                top1.vectorScore != null &&
+                top1.score >= 0.85f &&
+                (top1.score - top2.score) >= 0.25f
+        }
     }
 
     /**
@@ -41,27 +56,37 @@ class ResultMerger(
         val deduped = deduplicate(reranked)
 
         // 4. Optional Neural Cross-Encoder Reranking (Alibaba GTE Multilingual)
-        val finalRanked = if (settingsManager?.rerankerEnabledBlocking == true &&
+        // Partition synthetic graph/timeline context entries so the cross-encoder
+        // neither wastes candidate slots on them nor drops them during scoring.
+        val (syntheticContext, rankable) = deduped.partition {
+            it.metadata?.get("type") in SYNTHETIC_CONTEXT_TYPES
+        }
+        val rerankedCore = if (settingsManager?.rerankerEnabledBlocking == true &&
             gteRerankerManager?.isModelReady?.value == true &&
-            !rawQuery.isNullOrBlank()
+            !rawQuery.isNullOrBlank() &&
+            !shouldSkipReranker(rankable)
         ) {
             try {
-                Log.d(TAG, "Applying GTE Multilingual Reranker on ${deduped.size} candidate passages...")
+                Log.d(TAG, "Applying GTE Multilingual Reranker on ${rankable.size} candidate passages...")
                 gteRerankerManager.rerank(
                     query = rawQuery,
-                    candidates = deduped,
+                    candidates = rankable,
                     topK = maxResults,
                     maxCandidatesOverride = rerankerMaxCandidates
                 )
             } catch (e: Exception) {
                 Log.w(TAG, "GTE Reranker failed, falling back to heuristic ranking: ${e.message}")
-                deduped.take(maxResults)
+                rankable.take(maxResults)
             }
         } else {
-            deduped.take(maxResults)
+            rankable.take(maxResults)
         }
 
-        return finalRanked
+        return if (syntheticContext.isNotEmpty()) {
+            (syntheticContext + rerankedCore).take(maxResults.coerceAtLeast(syntheticContext.size))
+        } else {
+            rerankedCore
+        }
     }
 
     /**

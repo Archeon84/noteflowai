@@ -322,9 +322,9 @@ class PromptAssembler {
     ): String {
         if (text.length <= windowSize) return text
         val lowerText = text.lowercase()
-        // Find indices of all query token occurrences (filtering out noise/stopwords < 3 chars)
+        // Find indices of all query token occurrences (filtering out Latin noise/stopwords < 3 chars while keeping CJK)
         val matchIndices = queryTokens
-            .filter { it.length > 2 }
+            .filter { it.length > 2 || it.any(UnicodeTokenizer::isCjkChar) }
             .flatMap { token ->
                 val indices = mutableListOf<Int>()
                 var startIndex = 0

@@ -22,6 +22,11 @@ import com.noteflowai.app.data.memory.timeline.TimelineRepository
  */
 class MetadataFilterExtractor {
 
+    companion object {
+        // 2000-01-01T00:00:00Z — distinguishes Unix epoch timestamps from relative media playback offsets (0..N ms).
+        private const val MIN_EPOCH_MS = 946_684_800_000L
+    }
+
     /**
      * Filter set carried out of extraction, exposed for eval/telemetry.
      */
@@ -62,18 +67,37 @@ class MetadataFilterExtractor {
             emptySet()
         }
 
-        // Timeline-covered set (only needed when requireTimeline). Keyed by
-        // sourceNoteId, which is the segment's sourceId by construction, so
-        // the candidate.sourceId lookup below is domain-correct.
-        val timelineFlags: Map<String, Boolean> = if (plan.requiresTimeline) {
+        // Load timeline entries once when either requiresTimeline or date-range filtering is active
+        // (date-range fallback uses epoch TimelineEntry anchors for notes and relative-offset media).
+        val needsDateFilter = plan.dateFrom != null || plan.dateTo != null
+        val timelineEntries = if (plan.requiresTimeline || needsDateFilter) {
             try {
                 timelineRepository.getAll()
-                    .groupBy { it.sourceNoteId }
-                    .mapValues { (_, rows) -> rows.any { it.startMs != null } }
             } catch (e: Exception) {
                 android.util.Log.w("MetadataFilterExtractor", "Timeline lookup failed, skipping: ${e.message}")
-                emptyMap()
+                emptyList()
             }
+        } else {
+            emptyList()
+        }
+        val timelineFlags: Map<String, Boolean> = if (plan.requiresTimeline) {
+            timelineEntries
+                .groupBy { it.sourceNoteId }
+                .mapValues { (_, rows) -> rows.any { it.startMs != null } }
+        } else {
+            emptyMap()
+        }
+        val timelineBySegment = if (needsDateFilter) {
+            timelineEntries
+                .filter { it.startMs != null && it.startMs >= MIN_EPOCH_MS }
+                .groupBy { it.sourceSegmentId }
+        } else {
+            emptyMap()
+        }
+        val timelineByNote = if (needsDateFilter) {
+            timelineEntries
+                .filter { it.startMs != null && it.startMs >= MIN_EPOCH_MS }
+                .groupBy { it.sourceNoteId }
         } else {
             emptyMap()
         }
@@ -91,11 +115,26 @@ class MetadataFilterExtractor {
                 if (!anchored) { prunedByTimeline++; continue }
             }
 
-            if (plan.dateFrom != null || plan.dateTo != null) {
+            if (needsDateFilter) {
                 val start = candidate.startMs
                 val end = candidate.endMs ?: start
-                if (start != null && end != null && outsideRange(start, end, plan.dateFrom, plan.dateTo)) {
-                    prunedByDate++; continue
+                if (start != null && start >= MIN_EPOCH_MS && end != null) {
+                    if (outsideRange(start, end, plan.dateFrom, plan.dateTo)) {
+                        prunedByDate++; continue
+                    }
+                } else {
+                    // Relative playback offset (AUDIO/YOUTUBE) or null (NOTE/PDF/DOCX):
+                    // only filter if an epoch-millisecond TimelineEntry anchor exists.
+                    val anchors = timelineBySegment[candidate.id].orEmpty()
+                        .ifEmpty { timelineByNote[candidate.sourceId].orEmpty() }
+                    if (anchors.isNotEmpty() && anchors.all { a ->
+                            val aStart = a.startMs!!
+                            val aEnd = a.endMs ?: aStart
+                            outsideRange(aStart, aEnd, plan.dateFrom, plan.dateTo)
+                        }
+                    ) {
+                        prunedByDate++; continue
+                    }
                 }
             }
 

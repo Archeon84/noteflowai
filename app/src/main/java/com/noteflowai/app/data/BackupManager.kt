@@ -52,7 +52,8 @@ class BackupManager(private val context: Context) {
         const val MAGIC_HEADER_V2 = "NFENC02"
         private const val HEADER_LENGTH_BYTES = 7 + 16 + 12 // magic + salt + iv
         private const val MAX_SETTINGS_JSON_BYTES = 1024 * 1024 // 1 MB cap for settings.json
-        internal const val MAX_RESTORE_ENTRY_BYTES = 100L * 1024 * 1024 // 100 MB per restored entry
+        internal const val MAX_RESTORE_ENTRY_BYTES = 100L * 1024 * 1024 // 100 MB per text/default entry
+        internal const val MAX_RESTORE_BINARY_ENTRY_BYTES = 256L * 1024 * 1024 // 256 MB per recording/DB entry
         internal const val MAX_RESTORE_TOTAL_BYTES = 512L * 1024 * 1024 // 512 MB total restored archive cap
         internal const val MAX_RESTORE_ENTRIES = 10_000
         private const val SALT_LENGTH_BYTES = 16
@@ -198,86 +199,92 @@ class BackupManager(private val context: Context) {
 
             // Collect all settings (API keys and private credentials are intentionally excluded).
             val settingsJson = collectSettings(settingsManager)
+            val tempMemorySnapshot = File(context.cacheDir, "temp_memory_backup_$dateStr.db")
+            val hasMemorySnapshot = try {
+                com.noteflowai.app.data.memory.db.MemoryDatabase.exportPortableSnapshot(context, tempMemorySnapshot)
+            } catch (_: Throwable) {
+                false
+            }
 
-            if (isEncrypted) {
-                val tempZip = File(context.cacheDir, "temp_backup_$dateStr.zip")
-                try {
-                    ZipOutputStream(BufferedOutputStream(FileOutputStream(tempZip))).use { zos ->
-                        putZipEntry(zos, "settings.json", settingsJson.toByteArray())
-
-                        if (notesDir.exists()) {
-                            notesDir.listFiles()?.forEach { file ->
-                                if (file.isFile) {
-                                    putZipEntry(
-                                        zos,
-                                        "notes/${file.name}",
-                                        com.noteflowai.app.security.EncryptedFileStore.readText(file).toByteArray(Charsets.UTF_8)
-                                    )
-                                }
-                            }
-                        }
-
-                        if (includeRecordings && recordingsDir.exists()) {
-                            recordingsDir.listFiles()?.forEach { file ->
-                                if (file.isFile) streamFileToZip(zos, "recordings/${file.name}", file)
-                            }
-                        }
-
-                        if (chatsDir.exists()) {
-                            chatsDir.listFiles()?.forEach { file ->
-                                if (file.isFile) {
-                                    putZipEntry(
-                                        zos,
-                                        "chats/${file.name}",
-                                        com.noteflowai.app.security.EncryptedFileStore.readText(file).toByteArray(Charsets.UTF_8)
-                                    )
-                                }
-                            }
-                        }
+            fun writeArchiveEntries(zos: ZipOutputStream) {
+                var totalBytes = 0L
+                fun checkEntryAndTotal(label: String, size: Long, isBinary: Boolean) {
+                    val entryCap = if (isBinary) MAX_RESTORE_BINARY_ENTRY_BYTES else MAX_RESTORE_ENTRY_BYTES
+                    if (size > entryCap) {
+                        throw IllegalArgumentException(
+                            "Backup entry '$label' (${size / (1024 * 1024)} MB) exceeds max allowed size (${entryCap / (1024 * 1024)} MB)"
+                        )
                     }
-
-                    BufferedInputStream(FileInputStream(tempZip)).use { bis ->
-                        BufferedOutputStream(FileOutputStream(backupFile)).use { bos ->
-                            encryptContainer(bis, bos, password)
-                        }
+                    totalBytes += size
+                    if (totalBytes > MAX_RESTORE_TOTAL_BYTES) {
+                        throw IllegalArgumentException(
+                            "Total backup size exceeds max restorable limit (${MAX_RESTORE_TOTAL_BYTES / (1024 * 1024)} MB)"
+                        )
                     }
-                } finally {
-                    tempZip.delete()
                 }
-            } else {
-                ZipOutputStream(BufferedOutputStream(FileOutputStream(backupFile))).use { zos ->
-                    putZipEntry(zos, "settings.json", settingsJson.toByteArray())
 
-                    if (notesDir.exists()) {
-                        notesDir.listFiles()?.forEach { file ->
-                            if (file.isFile) {
-                                putZipEntry(
-                                    zos,
-                                    "notes/${file.name}",
-                                    com.noteflowai.app.security.EncryptedFileStore.readText(file).toByteArray(Charsets.UTF_8)
-                                )
-                            }
-                        }
-                    }
+                val settingsBytes = settingsJson.toByteArray(Charsets.UTF_8)
+                checkEntryAndTotal("settings.json", settingsBytes.size.toLong(), isBinary = false)
+                putZipEntry(zos, "settings.json", settingsBytes)
 
-                    if (includeRecordings && recordingsDir.exists()) {
-                        recordingsDir.listFiles()?.forEach { file ->
-                            if (file.isFile) streamFileToZip(zos, "recordings/${file.name}", file)
-                        }
-                    }
-
-                    if (chatsDir.exists()) {
-                        chatsDir.listFiles()?.forEach { file ->
-                            if (file.isFile) {
-                                putZipEntry(
-                                    zos,
-                                    "chats/${file.name}",
-                                    com.noteflowai.app.security.EncryptedFileStore.readText(file).toByteArray(Charsets.UTF_8)
-                                )
-                            }
+                if (notesDir.exists()) {
+                    notesDir.listFiles()?.forEach { file ->
+                        if (file.isFile) {
+                            val bytes = com.noteflowai.app.security.EncryptedFileStore.readText(file).toByteArray(Charsets.UTF_8)
+                            checkEntryAndTotal("notes/${file.name}", bytes.size.toLong(), isBinary = false)
+                            putZipEntry(zos, "notes/${file.name}", bytes)
                         }
                     }
                 }
+
+                if (includeRecordings && recordingsDir.exists()) {
+                    recordingsDir.listFiles()?.forEach { file ->
+                        if (file.isFile) {
+                            checkEntryAndTotal("recordings/${file.name}", file.length(), isBinary = true)
+                            streamFileToZip(zos, "recordings/${file.name}", file)
+                        }
+                    }
+                }
+
+                if (chatsDir.exists()) {
+                    chatsDir.listFiles()?.forEach { file ->
+                        if (file.isFile) {
+                            val bytes = com.noteflowai.app.security.EncryptedFileStore.readText(file).toByteArray(Charsets.UTF_8)
+                            checkEntryAndTotal("chats/${file.name}", bytes.size.toLong(), isBinary = false)
+                            putZipEntry(zos, "chats/${file.name}", bytes)
+                        }
+                    }
+                }
+
+                if (hasMemorySnapshot && tempMemorySnapshot.exists()) {
+                    checkEntryAndTotal("memory/${com.noteflowai.app.data.memory.db.MemoryDatabase.DATABASE_NAME}", tempMemorySnapshot.length(), isBinary = true)
+                    streamFileToZip(zos, "memory/${com.noteflowai.app.data.memory.db.MemoryDatabase.DATABASE_NAME}", tempMemorySnapshot)
+                }
+            }
+
+            try {
+                if (isEncrypted) {
+                    val tempZip = File(context.cacheDir, "temp_backup_$dateStr.zip")
+                    try {
+                        ZipOutputStream(BufferedOutputStream(FileOutputStream(tempZip))).use { zos ->
+                            writeArchiveEntries(zos)
+                        }
+
+                        BufferedInputStream(FileInputStream(tempZip)).use { bis ->
+                            BufferedOutputStream(FileOutputStream(backupFile)).use { bos ->
+                                encryptContainer(bis, bos, password)
+                            }
+                        }
+                    } finally {
+                        tempZip.delete()
+                    }
+                } else {
+                    ZipOutputStream(BufferedOutputStream(FileOutputStream(backupFile))).use { zos ->
+                        writeArchiveEntries(zos)
+                    }
+                }
+            } finally {
+                if (tempMemorySnapshot.exists()) tempMemorySnapshot.delete()
             }
 
             SafeLogger.i("BackupManager", "Backup created: ${backupFile.absolutePath} (${backupFile.length()} bytes)")
@@ -373,6 +380,8 @@ class BackupManager(private val context: Context) {
             val stageNotes = File(stageRoot, "notes").apply { mkdirs() }
             val stageRecordings = File(stageRoot, "recordings").apply { mkdirs() }
             val stageChats = File(stageRoot, "chats").apply { mkdirs() }
+            val stageMemory = File(stageRoot, "memory").apply { mkdirs() }
+            var memoryDbRestored = false
 
             try {
                 ZipInputStream(BufferedInputStream(FileInputStream(targetZipFile))).use { zis ->
@@ -396,10 +405,12 @@ class BackupManager(private val context: Context) {
                                 sawRecordingsSection = true
                             }
                             if (!entry.isDirectory) {
+                                val isBinarySection = name.startsWith("recordings/") || name.startsWith("memory/")
                                 val stageDir = when {
                                     name.startsWith("notes/") -> stageNotes
                                     name.startsWith("recordings/") -> stageRecordings
                                     name.startsWith("chats/") -> stageChats
+                                    name.startsWith("memory/") -> stageMemory
                                     else -> null
                                 }
                                 if (stageDir != null) {
@@ -407,7 +418,12 @@ class BackupManager(private val context: Context) {
                                     val stagedFile = File(stageDir, fileName)
                                     if (isValidEntryFileName(fileName) && isWithinDirectory(stagedFile, stageDir)) {
                                         val remaining = (maxTotalBytes - totalRestoredBytes).coerceAtLeast(0L)
-                                        totalRestoredBytes += writeZipEntryTo(zis, stagedFile, minOf(maxEntryBytes, remaining))
+                                        val effectiveEntryCap = if (isBinarySection) {
+                                            maxOf(maxEntryBytes, MAX_RESTORE_BINARY_ENTRY_BYTES)
+                                        } else {
+                                            maxEntryBytes
+                                        }
+                                        totalRestoredBytes += writeZipEntryTo(zis, stagedFile, minOf(effectiveEntryCap, remaining))
                                     }
                                 }
                             }
@@ -438,6 +454,15 @@ class BackupManager(private val context: Context) {
                 notesRestored = commitStagedFiles(stageNotes, notesDir, overwrite, encryptTextAtRest = true)
                 recordingsRestored = commitStagedFiles(stageRecordings, recordingsDir, overwrite, encryptTextAtRest = false)
                 chatsRestored = commitStagedFiles(stageChats, chatsDir, overwrite, encryptTextAtRest = true)
+
+                if (overwrite) {
+                    val stagedMemoryDb = File(stageMemory, com.noteflowai.app.data.memory.db.MemoryDatabase.DATABASE_NAME)
+                    if (stagedMemoryDb.exists() && stagedMemoryDb.length() > 0L) {
+                        memoryDbRestored = runCatching {
+                            com.noteflowai.app.data.memory.db.MemoryDatabase.importPortableSnapshot(context, stagedMemoryDb)
+                        }.getOrDefault(false)
+                    }
+                }
             } finally {
                 stageRoot.deleteRecursively()
                 if (isTempZip) {
@@ -451,7 +476,11 @@ class BackupManager(private val context: Context) {
             chatRepository.refresh()
 
             // Reconcile derived memory, capture, and search/graph state so restored files are not paired with stale DB/index rows.
-            reconcileDerivedStateAfterRestore(overwrite = overwrite, hasRestoredNotes = notesRestored > 0)
+            reconcileDerivedStateAfterRestore(
+                overwrite = overwrite,
+                hasRestoredNotes = notesRestored > 0,
+                memoryDbRestored = memoryDbRestored
+            )
 
             val msg = buildString {
                 append("Restored: ")
@@ -626,8 +655,12 @@ class BackupManager(private val context: Context) {
         return count
     }
 
-    private suspend fun reconcileDerivedStateAfterRestore(overwrite: Boolean, hasRestoredNotes: Boolean) {
-        if (overwrite) {
+    private suspend fun reconcileDerivedStateAfterRestore(
+        overwrite: Boolean,
+        hasRestoredNotes: Boolean,
+        memoryDbRestored: Boolean = false
+    ) {
+        if (overwrite && !memoryDbRestored) {
             runCatching {
                 com.noteflowai.app.data.memory.repository.MemoryRepository(context).purgeDerivedMemoryData()
             }
@@ -635,16 +668,16 @@ class BackupManager(private val context: Context) {
                 com.noteflowai.app.data.capture.RawCaptureRepository.getInstance(context).clearAll()
             }
             runCatching {
-                com.noteflowai.app.data.memory.pipeline.SegmentIndexService.getInstance(context).clearAll()
-            }
-            runCatching {
                 com.noteflowai.app.data.memory.pipeline.SegmentEmbeddingService.getInstance(context).clearAll()
             }
         }
+        // Always remove legacy plaintext segment BM25 file and rebuildable search/query caches.
+        runCatching { File(context.filesDir, "search_index/segment_bm25.json").delete() }
+        runCatching { File(context.filesDir, "rag_self_improve/query_cache.json").delete() }
         runCatching { com.noteflowai.app.data.search.NoteIndexPersistence.clear(context) }
         runCatching { com.noteflowai.app.data.search.EmbeddingIndex().clear(context) }
         runCatching { com.noteflowai.app.data.concept.ConceptGraphRepository.getInstance(context).clear(context) }
-        if (hasRestoredNotes && overwrite) {
+        if (hasRestoredNotes && overwrite && !memoryDbRestored) {
             runCatching { com.noteflowai.app.data.memory.rebuild.MemoryRebuildScheduler.enqueue(context) }
         }
     }

@@ -277,8 +277,11 @@ def main(argv: list[str] | None = None) -> int:
                     "passed": r.passed,
                     "checks": r.checks,
                     "failures": r.failures,
+                    "user": case.get("user", ""),
+                    "system": case.get("system", ""),
+                    "response": pred_map.get(str(r.case_id), ""),
                 }
-                for r in results
+                for case, r in zip(cases, results)
             ],
         }
         args.report_json.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")

@@ -39,7 +39,7 @@ class DocumentViewModel(application: Application) : AndroidViewModel(application
     private val aiChatRepository = AiChatRepository()
     private val settingsManager = SettingsManager.getInstance(application)
     private val noteRepository = NoteRepository.getInstance(application)
-    private val liteRtInferenceManager by lazy { LiteRtInferenceManager(application) }
+    private val liteRtInferenceManager by lazy { LiteRtInferenceManager.getInstance(application) }
     private val sourceSegmentManager by lazy { SourceSegmentManager.getInstance(application) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 

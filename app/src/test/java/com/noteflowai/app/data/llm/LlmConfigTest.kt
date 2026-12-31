@@ -100,8 +100,8 @@ class LlmConfigTest {
     fun `AvailableModels getDefaultForTier and compatibility match RAM tiers`() {
         assertEquals(AvailableModels.QWEN_3_5_0_8B, AvailableModels.getDefaultForTier(DeviceRamTier.LOW_4GB))
         assertEquals(AvailableModels.QWEN_3_5_0_8B, AvailableModels.getDefaultForTier(DeviceRamTier.MID_6GB))
-        assertEquals(AvailableModels.GEMMA_4_E2B, AvailableModels.getDefaultForTier(DeviceRamTier.STANDARD_8GB))
-        assertEquals(AvailableModels.GEMMA_4_E2B, AvailableModels.getDefaultForTier(DeviceRamTier.HIGH_12GB))
+        assertEquals(AvailableModels.QWEN_3_5_0_8B, AvailableModels.getDefaultForTier(DeviceRamTier.STANDARD_8GB))
+        assertEquals(AvailableModels.QWEN_3_5_0_8B, AvailableModels.getDefaultForTier(DeviceRamTier.HIGH_12GB))
         assertEquals(AvailableModels.GEMMA_4_E4B, AvailableModels.getDefaultForTier(DeviceRamTier.ULTRA_16GB))
 
         assertTrue(AvailableModels.QWEN_3_5_0_8B.isCompatibleWith(DeviceRamTier.LOW_4GB))

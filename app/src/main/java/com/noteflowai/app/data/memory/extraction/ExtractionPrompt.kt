@@ -89,6 +89,15 @@ $RESPONSE_SCHEMA"""
     }
 
     /**
+     * Compact extraction system prompt (~900 chars) sized for on-device 2K-4K LiteRT-LM models.
+     * Uses the exact same JSON schema keys so ExtractionValidator works identically.
+     */
+    fun buildCompactSystemPrompt(): String =
+        """Extract structured memory from the segments. Return ONLY valid JSON (no markdown, no prose):
+{"entities":[{"type":"PERSON|PROJECT|COMPANY|PLACE|TOPIC|PRODUCT|ORGANIZATION","canonical_name":"","aliases":[],"confidence":0.8,"source_segment_id":""}],"memory_objects":[{"type":"DECISION|COMMITMENT|QUESTION|IDEA|FACT|OPINION","statement":"","reason":null,"owner":null,"due_at":null,"review_at":null,"date":null,"confidence":0.8,"source_segment_id":""}],"timeline":[{"title":"","start_date":null,"end_date":null,"precision":"EXACT|DAY_RANGE|MONTH|YEAR|RELATIVE|UNKNOWN","confidence":0.8,"source_segment_id":""}],"relations":[{"from_entity":"","relation":"RELATED_TO|SUPPORTS|CONTRADICTS|FOLLOWS_UP|BELONGS_TO|SUPERSEDES|MENTIONS","to_entity":"","confidence":0.7,"source_segment_id":""}]}
+Rules: Use ONLY exact provided source_segment_id values. Never invent owners, due dates, or facts. Return empty arrays if nothing qualifies."""
+
+    /**
      * Build the user message containing source segments to extract from.
      */
     fun buildUserMessage(segments: List<ExtractionInputSegment>): String {

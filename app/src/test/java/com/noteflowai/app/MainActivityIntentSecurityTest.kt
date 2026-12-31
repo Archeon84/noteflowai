@@ -95,4 +95,34 @@ class MainActivityIntentSecurityTest {
         assertFalse(InternalIntentAuth.isAuthorized(context, forged))
         assertFalse(InternalIntentAuth.isAuthorized(context, Intent()))
     }
+
+    @Test
+    fun actionSend_parsesSharedTextAndUrisWithoutBypassingInternalAuth() {
+        val shareText = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Board Prep")
+            putExtra(Intent.EXTRA_TEXT, "Confirm Q4 budget numbers.")
+            putExtra(MainActivity.EXTRA_WIDGET_ACTION, MainActivity.ACTION_WIDGET_RECORD)
+        }
+        val controller = Robolectric.buildActivity(MainActivity::class.java, shareText).create()
+        val activity = controller.get()
+
+        assertNull("External ACTION_SEND must never trigger widget mic auto-start", readStateField(activity, "widgetAction"))
+        val payloadField = MainActivity::class.java.getDeclaredField("incomingShare").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val payload = (payloadField.get(activity) as MutableState<IncomingSharePayload?>).value
+        assertTrue(payload is IncomingSharePayload.SharedText)
+        val textPayload = payload as IncomingSharePayload.SharedText
+        assertEquals("Board Prep", textPayload.subject)
+        assertEquals("Confirm Q4 budget numbers.", textPayload.text)
+
+        val pdfUri = Uri.parse("content://example.provider/doc.pdf")
+        val sharePdf = Intent(Intent.ACTION_SEND).apply {
+            type = "application/pdf"
+            putExtra(Intent.EXTRA_STREAM, pdfUri)
+        }
+        val parsedPdf = activity.parseIncomingShare(sharePdf)
+        assertTrue(parsedPdf is IncomingSharePayload.SharedUris)
+        assertEquals(listOf(pdfUri), (parsedPdf as IncomingSharePayload.SharedUris).uris)
+    }
 }

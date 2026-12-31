@@ -45,6 +45,9 @@ interface TimelineEntryDao {
     @Query("SELECT COUNT(*) FROM timeline_entries WHERE sourceNoteId = :noteId")
     suspend fun countBySourceNoteId(noteId: String): Int
 
+    @Query("UPDATE timeline_entries SET sourceNoteId = :newSourceId WHERE sourceNoteId = :oldSourceId")
+    suspend fun renameSource(oldSourceId: String, newSourceId: String)
+
     @Query("DELETE FROM timeline_entries WHERE sourceNoteId = :noteId")
     suspend fun deleteBySourceId(noteId: String)
 

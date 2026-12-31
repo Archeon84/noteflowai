@@ -30,12 +30,21 @@ REFUSAL_MARKERS = (
     "could not find",
     "not found in your notes",
     "not mentioned in your notes",
+    "not available in",
+    "not explicitly stated",
+    "not specified",
     "no relevant notes",
     "no notes found",
     "based on your notes, i don't",
     "tiada maklumat",
     "tidak mempunyai maklumat",
     "tidak dinyatakan dalam nota",
+    "没有相关信息",
+    "未提及",
+    "找不到",
+    "記載がありません",
+    "見つかりません",
+    "정보가 없습니다",
 )
 
 
@@ -47,6 +56,44 @@ class CaseResult:
     passed: bool
     checks: dict[str, bool] = field(default_factory=dict)
     failures: list[str] = field(default_factory=list)
+    expected_refuse: bool | None = None
+
+
+def compute_retrieval_metrics(
+    gold_ids: list[str],
+    ranked_ids: list[str],
+) -> dict[str, float]:
+    """Compute Recall@3, Recall@5, MRR, and NDCG@5 for a single query."""
+    gold_set = set(gold_ids)
+    if not gold_set:
+        return {"recall_at_3": 1.0, "recall_at_5": 1.0, "mrr": 1.0, "ndcg_at_5": 1.0}
+
+    top3 = set(ranked_ids[:3])
+    top5 = set(ranked_ids[:5])
+    recall_at_3 = len(gold_set & top3) / len(gold_set)
+    recall_at_5 = len(gold_set & top5) / len(gold_set)
+
+    mrr = 0.0
+    for idx, doc_id in enumerate(ranked_ids, start=1):
+        if doc_id in gold_set:
+            mrr = 1.0 / idx
+            break
+
+    import math
+    dcg = 0.0
+    for idx, doc_id in enumerate(ranked_ids[:5], start=1):
+        if doc_id in gold_set:
+            dcg += 1.0 / math.log2(idx + 1)
+    ideal_hits = min(len(gold_set), 5)
+    idcg = sum(1.0 / math.log2(i + 1) for i in range(1, ideal_hits + 1))
+    ndcg_at_5 = dcg / idcg if idcg > 0 else 0.0
+
+    return {
+        "recall_at_3": round(recall_at_3, 4),
+        "recall_at_5": round(recall_at_5, 4),
+        "mrr": round(mrr, 4),
+        "ndcg_at_5": round(ndcg_at_5, 4),
+    }
 
 
 def is_refusal(text: str) -> bool:
@@ -89,6 +136,8 @@ def grade_case(case: dict[str, Any], response: str) -> CaseResult:
     checks: dict[str, bool] = {}
     failures: list[str] = []
 
+    expected_refuse = bool(expect["should_refuse"]) if "should_refuse" in expect else None
+
     if not response or not response.strip():
         return CaseResult(
             case_id=case_id,
@@ -97,6 +146,7 @@ def grade_case(case: dict[str, Any], response: str) -> CaseResult:
             passed=False,
             checks={"non_empty": False},
             failures=["Empty model response"],
+            expected_refuse=expected_refuse,
         )
 
     # 1. Exact verbatim strings (dates, NRICs, phone numbers, key facts)
@@ -209,6 +259,7 @@ def grade_case(case: dict[str, Any], response: str) -> CaseResult:
         passed=passed,
         checks=checks,
         failures=failures,
+        expected_refuse=expected_refuse,
     )
 
 
@@ -232,8 +283,20 @@ def summarize_results(results: list[CaseResult]) -> dict[str, Any]:
             return None
         return round(sum(1 for v in relevant if v) / len(relevant), 4)
 
-    refusal_cases = [r for r in results if r.category == "refusal_and_partial" and "refusal_behavior" in r.checks]
-    non_refusal_cases = [r for r in results if r.category != "refusal_and_partial" and "refusal_behavior" in r.checks]
+    refusal_cases = [
+        r for r in results
+        if "refusal_behavior" in r.checks and (
+            r.expected_refuse is True
+            or (r.expected_refuse is None and r.category == "refusal_and_partial")
+        )
+    ]
+    non_refusal_cases = [
+        r for r in results
+        if "refusal_behavior" in r.checks and (
+            r.expected_refuse is False
+            or (r.expected_refuse is None and r.category != "refusal_and_partial")
+        )
+    ]
 
     refusal_recall = (
         round(sum(1 for r in refusal_cases if r.checks["refusal_behavior"]) / len(refusal_cases), 4)

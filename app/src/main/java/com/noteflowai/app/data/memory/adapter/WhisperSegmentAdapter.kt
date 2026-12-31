@@ -51,6 +51,44 @@ object WhisperSegmentAdapter {
     }
 
     /**
+     * Create timestamped SourceSegments from Whisper segment output.
+     */
+    fun adaptSegments(
+        sourceId: String,
+        segments: List<com.noteflowai.app.data.TranscriptionSegment>,
+        engine: String = "whisper_cpp",
+        language: String? = null
+    ): List<SourceSegment> {
+        if (segments.isEmpty()) return emptyList()
+        return segments
+            .filter { it.text.isNotBlank() }
+            .mapIndexed { index, seg ->
+                val trimmed = seg.text.trim()
+                SourceSegment(
+                    id = "whisper_${sourceId}_s${index}_${UUID.randomUUID()}",
+                    sourceId = sourceId,
+                    sourceType = SourceType.AUDIO,
+                    text = trimmed,
+                    normalizedText = trimmed.lowercase(),
+                    startMs = seg.startMs.coerceAtLeast(0L),
+                    endMs = seg.endMs.coerceAtLeast(seg.startMs.coerceAtLeast(0L)),
+                    speaker = seg.speaker,
+                    confidence = seg.confidence,
+                    transcriptionEngine = engine,
+                    language = language,
+                    isOriginalContent = true,
+                    metadataJson = gson.toJson(
+                        buildMap<String, Any> {
+                            put("engine", engine)
+                            put("segmentIndex", index)
+                            seg.speaker?.takeIf { it.isNotBlank() }?.let { put("speaker", it) }
+                        }
+                    )
+                )
+            }
+    }
+
+    /**
      * Create multiple SourceSegments by splitting transcript into paragraphs.
      * Useful for long recordings where paragraph breaks indicate utterance boundaries.
      */

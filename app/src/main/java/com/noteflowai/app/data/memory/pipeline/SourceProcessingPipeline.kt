@@ -25,18 +25,15 @@ import java.util.concurrent.ConcurrentHashMap
  * persistent per-stage status, so work survives restart and retries.
  *
  * Stages (in order): SEGMENTS_CREATED → TRANSCRIBING → EXTRACTING_ENTITIES →
- * EXTRACTING_TIMELINE → BUILDING_SEMANTIC_INDEX → PREPARING_SEARCH → COMPLETE. Segment creation
- * and audio transcription already happen in the hook chain / recording path, so those stages are
- * no-op markers here; the LLM stages (EXTRACTING_ENTITIES, EXTRACTING_TIMELINE) and the
- * search-index stages (BUILDING_SEMANTIC_INDEX, PREPARING_SEARCH) run the real work.
+ * EXTRACTING_TIMELINE → DETECTING_CONFLICTS → BUILDING_SEMANTIC_INDEX → PREPARING_SEARCH → COMPLETE.
  *
  * Deduplication: [processSource] is guarded by an in-flight set, so the same
- * source is never processed twice concurrently (mirrors the old ExtractionWorker
- * job map). Stage progress is written to `processing_status` in Room.
+ * source is never processed twice concurrently. Stage progress is written to
+ * `processing_status` in Room.
  *
  * Gating:
- *  - EXTRACTION and RELATION_DETECTION follow `enableMemoryExtraction`.
- *  - EMBEDDING and INDEXING follow `enableSegmentIndexing`.
+ *  - EXTRACTION, RELATION_DETECTION, and CONFLICT_DETECTION follow `enableMemoryExtraction`.
+ *  - EMBEDDING and PREPARING_SEARCH follow `enableSegmentIndexing`.
  *  - Disabled stages are marked SKIPPED (not complete) so restart recovery
  *    stays resumable: enabling the flag later runs the stage instead of
  *    stranding the source as falsely complete.
@@ -46,12 +43,12 @@ class SourceProcessingPipeline(
     private val sourceSegmentRepository: SourceSegmentRepository,
     private val extractionService: MemoryExtractionService,
     private val segmentEmbeddingService: SegmentEmbeddingService,
-    private val segmentIndexService: SegmentIndexService,
     private val relationDetectionService: RelationDetectionService,
     private val settingsManager: SettingsManager,
     private val connectivityChecker: ConnectivityChecker,
     private val noteRepository: NoteRepository? = null,
-    private val conflictDetectionService: com.noteflowai.app.data.memory.analysis.ConflictDetectionService? = null
+    private val conflictDetectionService: com.noteflowai.app.data.memory.analysis.ConflictDetectionService? = null,
+    private val offlineExtractionAvailable: () -> Boolean = { false }
 ) {
 
     companion object {
@@ -96,12 +93,14 @@ class SourceProcessingPipeline(
         SourceSegmentRepository(context),
         MemoryExtractionService.getInstance(context),
         SegmentEmbeddingService.getInstance(context),
-        SegmentIndexService.getInstance(context),
         RelationDetectionService.getInstance(context),
         SettingsManager.getInstance(context),
         ConnectivityChecker(context.applicationContext),
         NoteRepository(context),
-        com.noteflowai.app.data.memory.analysis.ConflictDetectionService.getInstance(context)
+        com.noteflowai.app.data.memory.analysis.ConflictDetectionService.getInstance(context),
+        offlineExtractionAvailable = {
+            com.noteflowai.app.data.LiteRtInferenceManager.getInstance(context).getModelPath() != null
+        }
     )
 
     private enum class StageResult {
@@ -287,10 +286,9 @@ class SourceProcessingPipeline(
         stage: ProcessingStage
     ): StageResult {
         transition(sourceId, sourceType, stage, ProcessingState.RUNNING)
-        // Fail fast when a network stage cannot reach the LLM, instead of
-        // blocking on an HTTP timeout. The source stays retryable and resumes
-        // when connectivity returns (see recoverPending watcher).
-        if (stage in NETWORK_STAGES && !connectivityChecker.hasNetwork()) {
+        // Fail fast when a network stage cannot reach the LLM AND no local on-device
+        // model is available, instead of blocking on an HTTP timeout.
+        if (stage in NETWORK_STAGES && !connectivityChecker.hasNetwork() && !offlineExtractionAvailable()) {
             transition(sourceId, sourceType, stage, ProcessingState.FAILED_RETRYABLE, "No network connectivity")
             return StageResult.RETRYABLE_FAILURE
         }
@@ -309,17 +307,10 @@ class SourceProcessingPipeline(
                     runBuildingSemanticIndex(sourceId, sourceType, stage)
 
                 ProcessingStage.PREPARING_SEARCH -> {
-                    val ok = segmentIndexService.indexSource(sourceId)
-                    if (ok) {
-                        transition(sourceId, sourceType, stage, ProcessingState.COMPLETED)
-                        StageResult.SUCCESS
-                    } else {
-                        transition(
-                            sourceId, sourceType, stage,
-                            ProcessingState.FAILED_RETRYABLE, "Segment indexing failed"
-                        )
-                        StageResult.RETRYABLE_FAILURE
-                    }
+                    // Legacy write-only plaintext segment_bm25.json index was removed;
+                    // search now uses NoteSearchIndex + SQLite segments + SegmentEmbeddingService.
+                    transition(sourceId, sourceType, stage, ProcessingState.COMPLETED)
+                    StageResult.SUCCESS
                 }
 
                 ProcessingStage.EXTRACTING_TIMELINE -> {

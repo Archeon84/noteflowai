@@ -18,7 +18,7 @@ val LightHairline = Color(0xFFE8E5E0)     // hairline borders
 // Dark scheme surfaces — warm near-black
 val DarkBackground = Color(0xFF141312)
 val DarkSurface = Color(0xFF1E1C1A)
-val DarkSurfaceVariant = Color(0xFF26232022)
+val DarkSurfaceVariant = Color(0xFF262320)
 val DarkInk = Color(0xFFEDEBE8)
 val DarkInkSubtle = Color(0xFFA29C95)
 val DarkHairline = Color(0xFF2E2A26)
@@ -80,7 +80,7 @@ val LightContainerLow = Color(0xFFF4F2EF)    // sunken / nested wells
 val LightContainer = Color(0xFFFFFFFF)       // raised cards on paper bg
 val LightContainerHigh = Color(0xFFFFFFFF)   // sheets, dialogs
 val DarkContainerLow = Color(0xFF1E1C1A)     // sunken / nested wells
-val DarkContainer = Color(0xFF26232022)      // raised cards
+val DarkContainer = Color(0xFF262320)      // raised cards
 val DarkContainerHigh = Color(0xFF2E2A26)    // sheets, dialogs
 
 // Entity tints for the Insights card constellation (replaces raw hex in graph).

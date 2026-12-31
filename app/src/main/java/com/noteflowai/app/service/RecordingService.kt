@@ -53,6 +53,8 @@ class RecordingService : Service() {
     private var recordingStartTime = System.currentTimeMillis()
     private var isPaused = false
     private var isScheduled = false
+    @Volatile private var isManualSessionActive = false
+    private var manualStopFallbackRunnable: Runnable? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -64,7 +66,17 @@ class RecordingService : Service() {
         when (intent?.action) {
             ACTION_STOP -> {
                 stopRequests.tryEmit(Unit)
-                stopScheduledCaptureAndFinish()
+                if (scheduledRecorder != null) {
+                    stopScheduledCaptureAndFinish()
+                } else if (isManualSessionActive) {
+                    // Let manual recording finish recordingJob?.join() + saveRecording() cleanly.
+                    // Schedule a safety stop in case UI is gone and never stops the service.
+                    scheduleManualStopFallback()
+                } else {
+                    releaseWakeLock()
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
                 return START_NOT_STICKY
             }
             ACTION_PAUSE -> {
@@ -88,6 +100,10 @@ class RecordingService : Service() {
         }
 
         isScheduled = intent?.getBooleanExtra("scheduled", false) == true
+        if (!isScheduled && intent?.action == null) {
+            isManualSessionActive = true
+            cancelManualStopFallback()
+        }
         if (recordingStartTime == 0L) {
             recordingStartTime = System.currentTimeMillis()
         }
@@ -119,7 +135,10 @@ class RecordingService : Service() {
     private fun startScheduledCapture() {
         val dateStr = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.getDefault()).format(Date())
         val fileName = "scheduled_$dateStr.wav"
-        val tempFile = File(cacheDir, "temp_$fileName")
+        val tempFile = File(
+            com.noteflowai.app.data.RecordingRepository.getInstance(applicationContext).getStagingDir(),
+            fileName
+        )
         val recorder = com.noteflowai.app.data.AudioRecorderHelper().apply { setQuality(1) }
         scheduledFileName = fileName
         scheduledTempFile = tempFile
@@ -176,6 +195,23 @@ class RecordingService : Service() {
         }
         autoStopRunnable = runnable
         autoStopHandler.postDelayed(runnable, durationMinutes * 60_000L)
+    }
+
+    private fun scheduleManualStopFallback() {
+        cancelManualStopFallback()
+        val runnable = Runnable {
+            isManualSessionActive = false
+            releaseWakeLock()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+        manualStopFallbackRunnable = runnable
+        autoStopHandler.postDelayed(runnable, 10_000L)
+    }
+
+    private fun cancelManualStopFallback() {
+        manualStopFallbackRunnable?.let { autoStopHandler.removeCallbacks(it) }
+        manualStopFallbackRunnable = null
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -274,6 +310,8 @@ class RecordingService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        isManualSessionActive = false
+        cancelManualStopFallback()
         autoStopRunnable?.let { autoStopHandler.removeCallbacks(it) }
         autoStopRunnable = null
         scheduledRecorder?.stopRecording()

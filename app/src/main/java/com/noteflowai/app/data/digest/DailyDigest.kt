@@ -11,8 +11,17 @@ data class DailyDigest(
     val recentActivity: List<RecentItem> = emptyList(),
     val openQuestions: List<OpenQuestion> = emptyList(),
     val staleConcepts: List<StaleItem> = emptyList(),
-    val hiddenConnections: List<ConnectionItem> = emptyList()
+    val hiddenConnections: List<ConnectionItem> = emptyList(),
+    val overdueCommitments: List<DigestCommitmentItem>? = emptyList(),
+    val dueTodayCommitments: List<DigestCommitmentItem>? = emptyList(),
+    val openConflictsCount: Int = 0
 ) {
+    data class DigestCommitmentItem(
+        val id: String,
+        val action: String,
+        val owner: String? = null,
+        val dueAt: Long? = null
+    )
     data class RecentItem(
         val noteTitle: String,
         val concepts: List<String>,

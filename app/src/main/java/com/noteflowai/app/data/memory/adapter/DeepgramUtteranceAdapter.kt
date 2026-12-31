@@ -44,6 +44,38 @@ object DeepgramUtteranceAdapter {
     }
 
     /**
+     * Create per-utterance SourceSegments with speaker labels, timestamps, and confidence.
+     */
+    fun adaptUtterances(
+        sourceId: String,
+        segments: List<com.noteflowai.app.data.TranscriptionSegment>,
+        language: String? = null
+    ): List<SourceSegment> {
+        if (segments.isEmpty()) return emptyList()
+        return segments
+            .filter { it.text.isNotBlank() }
+            .mapIndexed { index, seg ->
+                val trimmed = seg.text.trim()
+                val speakerJson = seg.speaker?.let { ""","speaker":"${it.replace("\"", "\\\"")}"""" }.orEmpty()
+                SourceSegment(
+                    id = "deepgram_${sourceId}_u${index}_${UUID.randomUUID()}",
+                    sourceId = sourceId,
+                    sourceType = SourceType.AUDIO,
+                    text = trimmed,
+                    normalizedText = trimmed.lowercase(),
+                    startMs = seg.startMs.coerceAtLeast(0L),
+                    endMs = seg.endMs.coerceAtLeast(seg.startMs.coerceAtLeast(0L)),
+                    speaker = seg.speaker,
+                    confidence = seg.confidence,
+                    transcriptionEngine = "deepgram",
+                    language = language,
+                    isOriginalContent = true,
+                    metadataJson = """{"engine":"deepgram","utteranceIndex":$index$speakerJson}"""
+                )
+            }
+    }
+
+    /**
      * Create multiple SourceSegments by splitting transcript into paragraphs.
      * Deepgram's paragraph detection can provide natural break points.
      */

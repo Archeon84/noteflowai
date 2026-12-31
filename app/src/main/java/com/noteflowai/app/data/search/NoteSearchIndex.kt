@@ -111,6 +111,13 @@ class NoteSearchIndex {
     @Volatile
     private var lastFingerprint: String = ""
 
+    @Volatile
+    private var ftsStore: SqliteFtsSearchStore? = null
+
+    fun attachFtsStore(store: SqliteFtsSearchStore?) {
+        ftsStore = store
+    }
+
     /**
      * Change fingerprint over the notes list. Content hashes (not a prefix
      * sample) so body edits past any offset invalidate; combined with a
@@ -237,6 +244,11 @@ class NoteSearchIndex {
         }
         postingList = buildPostingList(builtDocs, docCountPerTerm)
 
+        ftsStore?.let { store ->
+            runCatching { store.syncNotes(notes, ::tokenize, ::extractOutlineSummary) }
+                .onFailure { Log.w(TAG, "FTS sync failed (continuing with in-memory BM25): ${it.message}") }
+        }
+
         val elapsed = System.currentTimeMillis() - start
         Log.i(TAG, "Index rebuilt: $totalDocs docs, ${idf.size} unique terms, ${elapsed}ms")
     }
@@ -253,7 +265,17 @@ class NoteSearchIndex {
      */
     fun search(query: String, maxResults: Int = 3, minScore: Float = DEFAULT_MIN_SCORE): List<SearchResult> {
         val currentDocs = docs
-        if (currentDocs.isEmpty() || query.isBlank()) return emptyList()
+        if (query.isBlank()) return emptyList()
+
+        // Large-vault fast path: query encrypted SQLite FTS5/FTS4 directly when >= 200 notes
+        // or when in-memory docs are not yet hydrated.
+        val store = ftsStore
+        if (store != null && (currentDocs.size >= 200 || currentDocs.isEmpty())) {
+            val ftsHits = runCatching { store.search(query, ::tokenize, maxResults) }.getOrDefault(emptyList())
+            if (ftsHits.isNotEmpty()) return ftsHits
+        }
+
+        if (currentDocs.isEmpty()) return emptyList()
 
         val queryTokens = tokenize(query)
         if (queryTokens.isEmpty()) return emptyList()

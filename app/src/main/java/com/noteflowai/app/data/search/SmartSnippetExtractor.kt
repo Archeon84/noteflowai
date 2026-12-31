@@ -28,7 +28,7 @@ open class SmartSnippetExtractor {
 
         // Tokenizer regexes hoisted so they are compiled once, not per call.
         private val SENTENCE_SPLIT = Regex(
-            """(?<!\b\d{1,4})(?<!\b(?:no|mr|mrs|ms|dr|vs|etc|i\.e|e\.g|dob|id|ic|card|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec))[.!?]+(?:\s+|\n+)""",
+            """(?:(?<=[。！？])|(?<!\b\d{1,4})(?<!\b(?:no|mr|mrs|ms|dr|vs|etc|i\.e|e\.g|dob|id|ic|card|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec))[.!?]+(?:\s+|\n+))""",
             RegexOption.IGNORE_CASE
         )
         private val NON_ALNUM = Regex("[^a-z0-9\\s]")
@@ -294,7 +294,12 @@ open class SmartSnippetExtractor {
     private fun splitSentences(text: String): List<String> {
         return text.split(SENTENCE_SPLIT)
             .map { it.trim() }
-            .filter { it.length > 10 || it.contains(":") || it.any { ch -> ch.isDigit() } }  // preserve data & numeric fragments
+            .filter {
+                it.length > 10 ||
+                    (it.length >= 4 && it.any(UnicodeTokenizer::isCjkChar)) ||
+                    it.contains(":") ||
+                    it.any { ch -> ch.isDigit() }
+            }  // preserve data, numeric, and CJK fragments
     }
 
     /** Exact match or plural-s variant — never substring. */
@@ -306,9 +311,10 @@ open class SmartSnippetExtractor {
     }
 
     private fun tokenizeSimple(text: String): List<String> {
-        return text.lowercase(java.util.Locale.ROOT)
-            .replace(NON_ALNUM, " ")
-            .split(WHITESPACE)
-            .filter { it.length >= 2 }
+        return UnicodeTokenizer.tokenizeUnicodeAndCjk(
+            text = text,
+            minLatinLen = 2,
+            filterStopWords = false
+        )
     }
 }

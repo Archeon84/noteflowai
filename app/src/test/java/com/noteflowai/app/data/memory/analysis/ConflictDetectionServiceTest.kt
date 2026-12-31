@@ -206,6 +206,22 @@ class ConflictDetectionServiceTest {
     }
 
     @Test
+    fun `dissimilar commitments with different due dates on same project do not conflict`() = runTest {
+        coEvery { decisionDao.getByStatus(any()) } returns emptyList()
+        coEvery { decisionDao.getActive() } returns emptyList()
+        coEvery { commitmentDao.getActive() } returns listOf(
+            commitment("c1", "design onboarding mockups", dueAt = now + 1_000, projectEntityId = "proj_x"),
+            commitment("c2", "ship quarterly billing engine", dueAt = now + 9_000, projectEntityId = "proj_x")
+        )
+        coEvery { commitmentDao.getOverdue(any()) } returns emptyList()
+        coEvery { memoryObjectDao.getByStatuses(any()) } returns emptyList()
+
+        val conflicts = service.detectConflicts()
+
+        assertTrue("Dissimilar actions on same project must not trigger DEADLINE_CONFLICT", conflicts.isEmpty())
+    }
+
+    @Test
     fun `commitments with same due date on same project do not conflict`() = runTest {
         coEvery { decisionDao.getByStatus(any()) } returns emptyList()
         coEvery { decisionDao.getActive() } returns emptyList()

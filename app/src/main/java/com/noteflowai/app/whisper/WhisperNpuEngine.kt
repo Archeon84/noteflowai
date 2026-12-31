@@ -97,88 +97,114 @@ class WhisperNpuEngine(private val context: Context) {
 
     private var wakeLock: PowerManager.WakeLock? = null
 
-    fun transcribe(wavPath: String, language: String = ""): String {
-        if (isReleasing || !isInitialized || bridge == null) return ""
+    fun transcribe(wavPath: String, language: String = ""): String =
+        transcribeDetailed(wavPath, language).formattedText
+
+    fun transcribeDetailed(
+        wavPath: String,
+        language: String = "",
+        onProgress: ((Float) -> Unit)? = null
+    ): com.noteflowai.app.data.TranscriptionResult {
+        val langOrNull = language.ifBlank { null }
+        if (isReleasing || !isInitialized || bridge == null) {
+            return com.noteflowai.app.data.TranscriptionResult("", emptyList(), "whisper_npu", langOrNull)
+        }
 
         // Memory guard: check free heap before attempting transcription
-        // The whisper model + audio buffer + mel spectrogram can exceed device limits
         val runtime = Runtime.getRuntime()
         runtime.gc()
         val freeMB = (runtime.maxMemory() - runtime.totalMemory() + runtime.freeMemory()) / (1024 * 1024)
         Log.i(TAG, "Free heap before transcription: ${freeMB}MB")
         if (freeMB < 200) {
             Log.e(TAG, "Insufficient memory for transcription (${freeMB}MB free, need ~200MB). Aborting.")
-            return "Error: Insufficient memory for transcription. Close other apps and try again."
+            return com.noteflowai.app.data.TranscriptionResult(
+                "Error: Insufficient memory for transcription. Close other apps and try again.",
+                emptyList(),
+                "whisper_npu",
+                langOrNull
+            )
         }
 
-        // Logging-only battery verification - tracks if device stays awake during transcription
         val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val wasInteractive = pm.isInteractive
         val startTime = System.currentTimeMillis()
         Log.i(TAG, "Battery verify: interactive=$wasInteractive screenOn=$wasInteractive")
 
-        // Acquire wake lock for long-running NPU inference to prevent device sleep
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "NoteFlowAI::NpuTranscription")
         wakeLock?.acquire()
         Log.i(TAG, "Acquired wake lock for NPU transcription")
 
         try {
-            val pcmf = loadWav(wavPath) ?: return ""
+            val pcmf = loadWav(wavPath)
+                ?: return com.noteflowai.app.data.TranscriptionResult("", emptyList(), "whisper_npu", langOrNull)
 
             val peak = pcmf.maxOfOrNull { kotlin.math.abs(it) } ?: 0f
             val rms = kotlin.math.sqrt(pcmf.map { it * it }.average()).toFloat()
             val duration = pcmf.size.toFloat() / SAMPLE_RATE
+            val durationMs = (duration * 1000f).toLong()
             val nonZero = pcmf.count { kotlin.math.abs(it) > 0.001f }
             Log.i(TAG, "PCM: samples=${pcmf.size} duration=${String.format("%.1f", duration)}s peak=$peak rms=$rms nonZeroRatio=${String.format("%.2f", nonZero.toFloat() / pcmf.size)}")
 
             val langToken = getLanguageToken(language)
 
             if (duration <= CHUNK_DURATION_SEC + 2f) {
-                return transcribeChunk(pcmf, duration, langToken)
+                val text = transcribeChunk(pcmf, duration, langToken)
+                onProgress?.invoke(1f)
+                val segs = if (text.isNotBlank()) {
+                    listOf(com.noteflowai.app.data.TranscriptionSegment(text = text, startMs = 0L, endMs = durationMs))
+                } else emptyList()
+                return com.noteflowai.app.data.TranscriptionResult(text, segs, "whisper_npu", langOrNull)
             }
 
             Log.i(TAG, "Audio ${String.format("%.1f", duration)}s exceeds ${CHUNK_DURATION_SEC}s, splitting into chunks...")
-            return transcribeChunked(pcmf, duration, langToken)
+            return transcribeChunkedDetailed(pcmf, duration, langToken, langOrNull, onProgress)
         } catch (e: Exception) {
             Log.e(TAG, "Transcription failed", e)
-            return ""
+            return com.noteflowai.app.data.TranscriptionResult("", emptyList(), "whisper_npu", langOrNull)
         } finally {
             val elapsed = System.currentTimeMillis() - startTime
-            val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-            val stillInteractive = pm.isInteractive
+            val pmAfter = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+            val stillInteractive = pmAfter.isInteractive
             Log.i(TAG, "Battery verify: elapsed=${elapsed}ms interactive=$stillInteractive (was $wasInteractive)")
-
-            // Release wake lock
             wakeLock?.release()
             wakeLock = null
             Log.i(TAG, "Released wake lock after NPU transcription")
         }
     }
 
-    private fun transcribeChunked(pcmf: FloatArray, totalDuration: Float, langToken: Int): String {
+    private fun transcribeChunkedDetailed(
+        pcmf: FloatArray,
+        totalDuration: Float,
+        langToken: Int,
+        language: String?,
+        onProgress: ((Float) -> Unit)?
+    ): com.noteflowai.app.data.TranscriptionResult {
         val totalStartTime = System.currentTimeMillis()
-        // Adaptive chunk duration based on device capability
         val chunkDurationSec = adaptChunkDuration()
         val chunkSamples = (chunkDurationSec * SAMPLE_RATE).toInt()
         val overlapSamples = OVERLAP_SEC * SAMPLE_RATE
-
-        // Find silence boundaries for better chunk edges
         val silenceBoundaries = findSilenceBoundaries(pcmf, chunkSamples, overlapSamples)
 
         Log.i(TAG, "Splitting into chunks: ${chunkDurationSec}s each, ${OVERLAP_SEC}s overlap, ${silenceBoundaries.size} silence boundaries found")
 
         val chunkResults = mutableListOf<String>()
+        val segments = mutableListOf<com.noteflowai.app.data.TranscriptionSegment>()
+        val totalChunks = silenceBoundaries.size.coerceAtLeast(1)
 
         for (i in silenceBoundaries.indices) {
             val startSample = silenceBoundaries[i].first
-            val endSample = silenceBoundaries[i].second
-            if (startSample >= endSample || startSample >= pcmf.size) continue
+            val endSample = silenceBoundaries[i].second.coerceAtMost(pcmf.size)
+            if (startSample >= endSample || startSample >= pcmf.size) {
+                onProgress?.invoke((i + 1).toFloat() / totalChunks)
+                continue
+            }
 
-            val chunkPcm = pcmf.copyOfRange(startSample, endSample.coerceAtMost(pcmf.size))
+            val chunkPcm = pcmf.copyOfRange(startSample, endSample)
             val chunkDuration = chunkPcm.size.toFloat() / SAMPLE_RATE
 
             if (chunkPcm.all { kotlin.math.abs(it) < 0.001f }) {
                 Log.i(TAG, "Chunk $i: all silence, skipping")
+                onProgress?.invoke((i + 1).toFloat() / totalChunks)
                 continue
             }
 
@@ -188,18 +214,28 @@ class WhisperNpuEngine(private val context: Context) {
             val chunkElapsed = System.currentTimeMillis() - chunkStartTime
             if (chunkText.isNotBlank()) {
                 chunkResults.add(chunkText)
+                segments.add(
+                    com.noteflowai.app.data.TranscriptionSegment(
+                        text = chunkText,
+                        startMs = (startSample * 1000L) / SAMPLE_RATE,
+                        endMs = (endSample * 1000L) / SAMPLE_RATE
+                    )
+                )
                 val rtf = if (chunkDuration > 0) String.format("%.2f", chunkElapsed.toFloat() / (chunkDuration * 1000)) else "N/A"
                 Log.i(TAG, "Chunk $i result (${chunkElapsed}ms, RTF=$rtf): '${chunkText.take(100)}...'")
             }
+            onProgress?.invoke((i + 1).toFloat() / totalChunks)
         }
 
-        if (chunkResults.isEmpty()) return ""
+        if (chunkResults.isEmpty()) {
+            return com.noteflowai.app.data.TranscriptionResult("", emptyList(), "whisper_npu", language)
+        }
 
         val merged = mergeChunkResults(chunkResults)
         val totalElapsed = System.currentTimeMillis() - totalStartTime
         val rtf = if (totalDuration > 0) String.format("%.2f", totalElapsed.toFloat() / (totalDuration * 1000)) else "N/A"
         Log.i(TAG, "Merged ${chunkResults.size} chunks (${totalElapsed}ms total, RTF=$rtf): '${merged.take(200)}...'")
-        return merged
+        return com.noteflowai.app.data.TranscriptionResult(merged, segments, "whisper_npu", language)
     }
 
     private fun adaptChunkDuration(): Float {

@@ -5,8 +5,9 @@ import android.util.Log
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
 import com.noteflowai.app.data.NoteFile
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import com.noteflowai.app.data.memory.db.MemoryDatabase
+import com.noteflowai.app.data.memory.model.VectorEmbeddingEntity
+import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.sqrt
@@ -34,10 +35,8 @@ class EmbeddingIndex {
         // related matches.
         const val MIN_COSINE_SIMILARITY = 0.25f
 
-        // Bump this when the embedding model changes. Persisted vectors from a
-        // different model live in a different vector space, so they are invalid
-        // and must be re-embedded (loadFromDisk returns false -> full rebuild).
-        const val MODEL_FINGERPRINT = "ibm-granite-embedding-311m-multilingual-r2"
+        // Bump this when the embedding model or chunking strategy changes.
+        const val MODEL_FINGERPRINT = "paraphrase-multilingual-MiniLM-L12-v2-qint8-v2"
 
         /** Fingerprint for vectors produced by a remote provider. Distinct per
          *  provider+model, so switching remote models invalidates persisted
@@ -52,12 +51,13 @@ class EmbeddingIndex {
         val entries: Collection<EmbeddingEntry>
     )
 
-    /** Serializable embedding entry. */
+    /** Serializable embedding entry (optional [chunkVectors] supports multi-chunk notes). */
     data class EmbeddingEntry(
         val fileName: String,
         val lastModifiedEpoch: Long,
         val vector: FloatArray,
-        val dimensions: Int
+        val dimensions: Int,
+        val chunkVectors: List<FloatArray>? = null
     ) {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
@@ -74,17 +74,18 @@ class EmbeddingIndex {
         val excerpt: String = ""
     )
 
+    private data class QuantizedEntry(
+        val fileName: String,
+        val lastModifiedEpoch: Long,
+        val primary: Int8VectorCodec.QuantizedVector,
+        val chunks: List<Int8VectorCodec.QuantizedVector>? = null
+    )
+
     private val gson: Gson = GsonBuilder().create()
 
-    /**
-     * Phase 1 integrity: guards compound read-modify-writes (put/prune/clear
-     * + persist) so concurrent rebuild passes cannot interleave map mutations
-     * and persist a half-updated view. Readers (search/getEmbedding) stay
-     * lock-free on the volatile map reference.
-     */
     private val writeLock = Any()
 
-    private val entries: ConcurrentHashMap<String, EmbeddingEntry> = ConcurrentHashMap()
+    private val entries: ConcurrentHashMap<String, QuantizedEntry> = ConcurrentHashMap()
 
     @Volatile
     private var dimensions: Int = 0
@@ -108,6 +109,64 @@ class EmbeddingIndex {
      * Unknown/legacy formats are treated as stale (cleared, returns false).
      */
     fun loadFromDisk(context: Context): Boolean {
+        // 1. Prefer Int8 BLOB vectors stored inside SQLCipher MemoryDatabase.
+        val loadedFromDb = try {
+            val rows = runBlocking {
+                MemoryDatabase.getInstance(context).vectorEmbeddingDao().getByType("NOTE")
+            }
+            if (rows.isNotEmpty()) {
+                val fp = rows.first().fingerprint
+                if (!isKnownFingerprint(fp)) {
+                    clear()
+                    false
+                } else {
+                    val grouped = rows.filter { it.fingerprint == fp }.groupBy { it.ownerId }
+                    synchronized(writeLock) {
+                        entries.clear()
+                        for ((fileName, noteRows) in grouped) {
+                            val meanRow = noteRows.firstOrNull { it.chunkIndex == -1 } ?: noteRows.first()
+                            val primary = Int8VectorCodec.QuantizedVector(
+                                bytes = meanRow.quantizedVector,
+                                scale = meanRow.scale,
+                                norm = meanRow.norm,
+                                dimensions = meanRow.dimensions
+                            )
+                            val chunkRows = noteRows
+                                .filter { it.chunkIndex >= 0 }
+                                .sortedBy { it.chunkIndex }
+                                .map { r ->
+                                    Int8VectorCodec.QuantizedVector(
+                                        bytes = r.quantizedVector,
+                                        scale = r.scale,
+                                        norm = r.norm,
+                                        dimensions = r.dimensions
+                                    )
+                                }
+                            entries[fileName] = QuantizedEntry(
+                                fileName = fileName,
+                                lastModifiedEpoch = meanRow.lastModifiedEpoch,
+                                primary = primary,
+                                chunks = chunkRows.ifEmpty { null }
+                            )
+                        }
+                        dimensions = entries.values.firstOrNull()?.primary?.dimensions ?: 0
+                        activeFingerprint = fp
+                    }
+                    Log.i(TAG, "Loaded ${entries.size} Int8 embeddings from SQLCipher (${dimensions}d, $fp)")
+                    true
+                }
+            } else {
+                false
+            }
+        } catch (_: UnsatisfiedLinkError) {
+            false
+        } catch (e: Exception) {
+            Log.w(TAG, "SQLCipher vector load failed, trying legacy JSON: ${e.message}")
+            false
+        }
+        if (loadedFromDb) return true
+
+        // 2. Fallback / one-time migration from encrypted embeddings.json.
         val file = getFile(context)
         if (!file.exists()) return false
 
@@ -122,11 +181,20 @@ class EmbeddingIndex {
             synchronized(writeLock) {
                 entries.clear()
                 for (entry in wrapped.entries) {
-                    entries[entry.fileName] = entry
+                    val primary = Int8VectorCodec.quantize(entry.vector)
+                    val chunks = entry.chunkVectors?.map { Int8VectorCodec.quantize(it) }
+                    entries[entry.fileName] = QuantizedEntry(
+                        fileName = entry.fileName,
+                        lastModifiedEpoch = entry.lastModifiedEpoch,
+                        primary = primary,
+                        chunks = chunks
+                    )
                 }
-                dimensions = entries.values.firstOrNull()?.dimensions ?: 0
+                dimensions = entries.values.firstOrNull()?.primary?.dimensions ?: 0
                 activeFingerprint = wrapped.fingerprint
             }
+            // Best-effort migrate into SQLCipher vector_embeddings table.
+            persistToSqlCipher(context, wrapped.fingerprint)
             Log.i(TAG, "Loaded ${entries.size} embeddings from disk (${dimensions}d, ${wrapped.fingerprint})")
             true
         } catch (e: Exception) {
@@ -141,16 +209,82 @@ class EmbeddingIndex {
         return fingerprint.startsWith("remote-")
     }
 
+    private fun persistToSqlCipher(context: Context, fingerprint: String): Boolean {
+        val snapshot = synchronized(writeLock) { entries.values.toList() }
+        val rows = buildList {
+            for (e in snapshot) {
+                add(
+                    VectorEmbeddingEntity(
+                        id = "NOTE:${e.fileName}:-1",
+                        ownerType = "NOTE",
+                        ownerId = e.fileName,
+                        sourceId = e.fileName,
+                        chunkIndex = -1,
+                        lastModifiedEpoch = e.lastModifiedEpoch,
+                        fingerprint = fingerprint,
+                        dimensions = e.primary.dimensions,
+                        scale = e.primary.scale,
+                        norm = e.primary.norm,
+                        quantizedVector = e.primary.bytes
+                    )
+                )
+                e.chunks?.forEachIndexed { idx, chunk ->
+                    add(
+                        VectorEmbeddingEntity(
+                            id = "NOTE:${e.fileName}:$idx",
+                            ownerType = "NOTE",
+                            ownerId = e.fileName,
+                            sourceId = e.fileName,
+                            chunkIndex = idx,
+                            lastModifiedEpoch = e.lastModifiedEpoch,
+                            fingerprint = fingerprint,
+                            dimensions = chunk.dimensions,
+                            scale = chunk.scale,
+                            norm = chunk.norm,
+                            quantizedVector = chunk.bytes
+                        )
+                    )
+                }
+            }
+        }
+        return try {
+            runBlocking {
+                val dao = MemoryDatabase.getInstance(context).vectorEmbeddingDao()
+                dao.deleteByType("NOTE")
+                if (rows.isNotEmpty()) dao.upsertAll(rows)
+            }
+            true
+        } catch (_: UnsatisfiedLinkError) {
+            false
+        } catch (e: Exception) {
+            Log.w(TAG, "SQLCipher vector persist failed: ${e.message}")
+            false
+        }
+    }
+
     /**
-     * Persist current embeddings to disk, tagged with a fingerprint identifying
-     * the embedding model/source that produced them so a future model change
-     * invalidates them. Defaults to the on-device [MODEL_FINGERPRINT]; callers
-     * that embed remotely must pass [remoteFingerprint].
+     * Persist current embeddings to SQLCipher Int8 BLOB table (primary) or encrypted JSON
+     * fallback (Robolectric/JVM environments without libsqlcipher.so).
      */
     fun persistToDisk(context: Context, fingerprint: String = MODEL_FINGERPRINT) {
+        val savedToDb = persistToSqlCipher(context, fingerprint)
+        if (savedToDb) {
+            synchronized(writeLock) { activeFingerprint = fingerprint }
+            Log.i(TAG, "Persisted ${entries.size} Int8 embeddings to SQLCipher")
+            return
+        }
         val file = getFile(context)
         val data = synchronized(writeLock) {
-            PersistedIndex(fingerprint, entries.values)
+            val legacyEntries = entries.values.map { q ->
+                EmbeddingEntry(
+                    fileName = q.fileName,
+                    lastModifiedEpoch = q.lastModifiedEpoch,
+                    vector = Int8VectorCodec.dequantize(q.primary.bytes, q.primary.scale),
+                    dimensions = q.primary.dimensions,
+                    chunkVectors = q.chunks?.map { Int8VectorCodec.dequantize(it.bytes, it.scale) }
+                )
+            }
+            PersistedIndex(fingerprint, legacyEntries)
         }
         if (com.noteflowai.app.security.EncryptedFileStore.writeText(file, gson.toJson(data))) {
             synchronized(writeLock) { activeFingerprint = fingerprint }
@@ -186,13 +320,46 @@ class EmbeddingIndex {
                 Log.w(TAG, "Rejecting ${vector.size}d vector for $fileName (index is ${dimensions}d) — mixed spaces brick search")
                 return
             }
-            entries[fileName] = EmbeddingEntry(
+            entries[fileName] = QuantizedEntry(
                 fileName = fileName,
                 lastModifiedEpoch = lastModifiedEpoch,
-                vector = vector,
-                dimensions = vector.size
+                primary = Int8VectorCodec.quantize(vector)
             )
             dimensions = vector.size
+        }
+    }
+
+    /**
+     * Store multiple contextual chunk vectors for a note; stores their L2-normalized
+     * mean in [QuantizedEntry.primary] so graph/AutoLinker callers remain compatible.
+     */
+    fun putEmbeddings(fileName: String, lastModifiedEpoch: Long, chunkVectors: List<FloatArray>) {
+        val valid = chunkVectors.filter { it.isNotEmpty() }
+        if (valid.isEmpty()) return
+        val dim = valid.first().size
+        val sameDim = valid.filter { it.size == dim }
+        if (sameDim.isEmpty()) return
+        synchronized(writeLock) {
+            if (dimensions != 0 && dim != dimensions) {
+                Log.w(TAG, "Rejecting ${dim}d chunk vectors for $fileName (index is ${dimensions}d) — mixed spaces brick search")
+                return
+            }
+            val mean = FloatArray(dim)
+            for (v in sameDim) {
+                for (i in 0 until dim) mean[i] += v[i]
+            }
+            val norm = sqrt(mean.sumOf { (it * it).toDouble() }).toFloat()
+            if (norm > 0f) {
+                for (i in 0 until dim) mean[i] /= norm
+            }
+            val quantizedChunks = if (sameDim.size > 1) sameDim.map { Int8VectorCodec.quantize(it) } else null
+            entries[fileName] = QuantizedEntry(
+                fileName = fileName,
+                lastModifiedEpoch = lastModifiedEpoch,
+                primary = Int8VectorCodec.quantize(mean),
+                chunks = quantizedChunks
+            )
+            dimensions = dim
         }
     }
 
@@ -208,9 +375,16 @@ class EmbeddingIndex {
         }
     }
 
-    /** Drop all vectors and remove the persisted embeddings file on disk. */
+    /** Drop all vectors and remove the persisted embeddings from SQLCipher and legacy disk file. */
     fun clear(context: Context) {
         clear()
+        try {
+            runBlocking {
+                MemoryDatabase.getInstance(context).vectorEmbeddingDao().deleteByType("NOTE")
+            }
+        } catch (_: UnsatisfiedLinkError) {
+        } catch (_: Exception) {
+        }
         getFile(context).delete()
     }
 
@@ -250,9 +424,15 @@ class EmbeddingIndex {
             return emptyList()
         }
 
+        val queryUnit = Int8VectorCodec.normalizeUnit(queryVector)
         return entries.values
             .map { entry ->
-                val score = cosineSimilarity(queryVector, entry.vector)
+                val chunks = entry.chunks
+                val score = if (!chunks.isNullOrEmpty()) {
+                    chunks.maxOf { Int8VectorCodec.dotCosine(queryUnit, it.bytes, it.scale) }
+                } else {
+                    Int8VectorCodec.dotCosine(queryUnit, entry.primary.bytes, entry.primary.scale)
+                }
                 EmbeddingSearchResult(
                     fileName = entry.fileName,
                     score = score
@@ -267,7 +447,8 @@ class EmbeddingIndex {
      * Get the embedding vector for a specific note (for graph operations).
      */
     fun getEmbedding(fileName: String): FloatArray? {
-        return entries[fileName]?.vector
+        val primary = entries[fileName]?.primary ?: return null
+        return Int8VectorCodec.dequantize(primary.bytes, primary.scale)
     }
 
     // ── Utility ───────────────────────────────────────────────

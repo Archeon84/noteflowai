@@ -33,6 +33,9 @@ interface ProcessingStatusDao {
     @Query("SELECT * FROM processing_status WHERE status IN ('PENDING', 'RUNNING', 'FAILED_RETRYABLE', 'SKIPPED')")
     suspend fun getIncomplete(): List<ProcessingStatus>
 
+    @Query("UPDATE processing_status SET sourceId = :newSourceId WHERE sourceId = :oldSourceId")
+    suspend fun renameSource(oldSourceId: String, newSourceId: String)
+
     @Query("DELETE FROM processing_status WHERE sourceId = :sourceId")
     suspend fun deleteBySourceId(sourceId: String)
 

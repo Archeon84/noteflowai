@@ -26,9 +26,19 @@ class GroundingDispositionResolver(
             return GroundingDisposition.ABSTAIN(validated.response.abstention_reason ?: "Insufficient evidence")
         }
 
-        // 2. No claims at all
+        // 2. No claims at all: fail closed if the model emitted a non-blank answer without claims
         if (validated.totalClaims == 0) {
-            return GroundingDisposition.FULLY_VALIDATED
+            if (validated.response.answer.isBlank()) {
+                return GroundingDisposition.FULLY_VALIDATED
+            }
+            return if (attempt < maxAttempts) {
+                GroundingDisposition.RETRY(
+                    "Your previous answer contained no items in \"claims\". " +
+                        "List every factual claim with valid citationIds, or set \"abstained\": true."
+                )
+            } else {
+                GroundingDisposition.UNVERIFIED(emptyList())
+            }
         }
 
         // 3. Check Trigger 4: HIGH uncertainty AND no claim has a valid quote range

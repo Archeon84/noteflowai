@@ -291,6 +291,37 @@ class OfflineRagPromptBuilderTest {
     }
 
     @Test
+    fun `sanitizeOfflineOutput does not overwrite valid 4-digit year or valid NRIC sharing DOB prefix`() {
+        val evidence = listOf(
+            "Birthday record: 3 May 2008, IC: 900115-10-1234",
+            "Colleague record: IC: 900115-14-5678"
+        )
+        val raw = "The contract deadline is 3 May 2026 and colleague IC is 900115-14-5678."
+        val sanitized = OfflineRagPromptBuilder.sanitizeOfflineOutput(raw, evidence)
+
+        assertTrue("Valid 2026 year must not be rewritten to 2008, got: $sanitized", sanitized.contains("3 May 2026"))
+        assertFalse(sanitized.contains("3 May 2008"))
+        assertTrue("Valid NRIC must not be overwritten, got: $sanitized", sanitized.contains("900115-14-5678"))
+        assertFalse(sanitized.contains("900115-10-1234"))
+    }
+
+    @Test
+    fun `attachPostHocCitations attaches citation to bullet list items`() {
+        val sources = listOf(
+            RagSource(
+                noteFileName = "meeting.txt",
+                noteTitle = "Project Kickoff",
+                relevanceScore = 0.9f,
+                excerpt = "The project kickoff is scheduled for Friday morning with three engineers.",
+                source = "test"
+            )
+        )
+        val bullets = "## Summary\n- The project kickoff is scheduled for Friday morning."
+        val result = OfflineRagPromptBuilder.attachPostHocCitations(bullets, sources)
+        assertTrue("Expected [1] on bullet item, got: $result", result.contains("- The project kickoff is scheduled for Friday morning [1]."))
+    }
+
+    @Test
     fun `sanitizeOfflineOutput reconciles truncated or distorted identity card numbers`() {
         val evidence = listOf("Identity: Alice Tan\nIC: 920412-10-5678\nDOB: 12 April 1992")
         val rawLlm = "Alice Tan's IC number is **920412-10-567** and birthday is **12 April 19992**."

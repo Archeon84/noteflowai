@@ -3,6 +3,7 @@ package com.noteflowai.app.ui.screens
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -67,7 +68,8 @@ fun ConflictDetectionScreen(
     conflictRepository: ConflictRepository,
     onBack: () -> Unit,
     onOpenNote: (String) -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    embedded: Boolean = false
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -112,12 +114,7 @@ fun ConflictDetectionScreen(
         reload()
     }
 
-    com.noteflowai.app.ui.components.FreshScreen(
-        title = stringResource(R.string.conflict_detection_title),
-        onBack = onBack,
-        modifier = modifier,
-        backContentDescription = stringResource(R.string.common_back)
-    ) { padding ->
+    val bodyContent: @Composable (PaddingValues) -> Unit = { padding ->
         Column(
             modifier = Modifier
                 .padding(padding)
@@ -280,6 +277,21 @@ fun ConflictDetectionScreen(
                     }
                 }
             }
+        }
+    }
+
+    if (embedded) {
+        Box(modifier = modifier.fillMaxSize()) {
+            bodyContent(PaddingValues(0.dp))
+        }
+    } else {
+        com.noteflowai.app.ui.components.FreshScreen(
+            title = stringResource(R.string.conflict_detection_title),
+            onBack = onBack,
+            modifier = modifier,
+            backContentDescription = stringResource(R.string.common_back)
+        ) { padding ->
+            bodyContent(padding)
         }
     }
 

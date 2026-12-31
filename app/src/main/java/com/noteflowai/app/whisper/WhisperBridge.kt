@@ -45,6 +45,25 @@ class WhisperBridge {
     ): String
 
     /**
+     * Transcribe or translate a window of an audio file and return JSON segments
+     * `[{"t0":ms,"t1":ms,"noSpeech":float,"text":"..."}]`, or `"[ABORTED]"`.
+     */
+    external fun transcribeWindowWithTimestamps(
+        audioFilePath: String,
+        language: String,
+        transcribe: Boolean,
+        initialPrompt: String = "",
+        offsetMs: Long = 0L,
+        durationMs: Long = 0L
+    ): String
+
+    /** Request cooperative cancellation of an active native transcription. */
+    external fun cancelTranscription()
+
+    /** Return total duration in milliseconds for a 16kHz mono 16-bit WAV file, or -1 on error. */
+    external fun getWavDurationMs(audioFilePath: String): Long
+
+    /**
      * Release native resources.
      */
     external fun release()

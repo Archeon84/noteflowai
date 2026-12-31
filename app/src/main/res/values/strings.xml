@@ -817,6 +817,17 @@
     <string name="common_expand">Expand</string>
     <string name="common_collapse">Collapse</string>
 
+    <!-- Quick Settings Tile & App Shortcuts -->
+    <string name="tile_quick_record_label">Record Note</string>
+    <string name="shortcut_record_short">Record</string>
+    <string name="shortcut_record_long">Open Voice Recorder</string>
+    <string name="shortcut_note_short">New Note</string>
+    <string name="shortcut_note_long">Create a New Note</string>
+    <string name="shortcut_chat_short">Ask AI</string>
+    <string name="shortcut_chat_long">Ask NoteFlow AI</string>
+    <string name="shortcut_commitments_short">Action Items</string>
+    <string name="shortcut_commitments_long">Open Commitments Dashboard</string>
+
     <!-- Settings misc -->
 
     <!-- Record search -->

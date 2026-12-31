@@ -223,23 +223,24 @@ class GoogleDriveManager(private val context: Context) {
     data class DriveResult(val success: Boolean, val message: String)
     data class DriveDownloadResult(val success: Boolean, val message: String, val file: File? = null)
 
-    suspend fun uploadBackup(backupFile: File): DriveResult = withContext(Dispatchers.IO) {
+    suspend fun uploadBackup(backupFile: File, remoteFileName: String? = null): DriveResult = withContext(Dispatchers.IO) {
         try {
             NetworkModule.requireNetworkAllowed(DRIVE_API_ORIGIN)
             val drive = getDriveService() ?: return@withContext DriveResult(false, "Not signed in to Google Drive")
 
             val folderId = findOrCreateFolder(drive)
+            val targetName = remoteFileName?.takeIf { it.isNotBlank() } ?: backupFile.name
 
-            val existingFile = findFileByName(drive, backupFile.name, folderId)
+            val existingFile = findFileByName(drive, targetName, folderId)
             if (existingFile != null) {
                 val content = FileContent(MIME_TYPE_ZIP, backupFile)
                 drive.files().update(existingFile.id, null, content).execute()
-                Log.i(TAG, "Updated existing backup: ${backupFile.name}")
-                return@withContext DriveResult(true, "Updated backup on Google Drive: ${backupFile.name}")
+                Log.i(TAG, "Updated existing backup: $targetName")
+                return@withContext DriveResult(true, "Updated backup on Google Drive: $targetName")
             }
 
             val fileMetadata = DriveFile().apply {
-                name = backupFile.name
+                name = targetName
                 parents = listOf(folderId)
             }
             val content = FileContent(MIME_TYPE_ZIP, backupFile)

@@ -1,7 +1,6 @@
 package com.noteflowai.app.data.chat
 
 import com.noteflowai.app.data.search.OnDeviceEmbedder
-import kotlinx.coroutines.runBlocking
 
 /**
  * Phase 6: Single claim validator combining V1 + entailment (V5) + memory channel.
@@ -20,11 +19,13 @@ class ClaimValidator(
 
     suspend fun validate(
         response: GroundedChatResponse,
-        reconciledCitations: List<ReconciledCitation>
+        reconciledCitations: List<ReconciledCitation>,
+        knownMemoryObjectIds: Set<String> = emptySet()
     ): ValidatedResponse {
         val citationMap = reconciledCitations.associateBy { it.citation.id }
+        val allowedMemoryIds = knownMemoryObjectIds + reconciledCitations.mapNotNull { it.resolved?.memoryObjectId }
         val validatedClaims = response.claims.map { claim ->
-            runBlocking { validateClaim(claim, citationMap) }
+            validateClaim(claim, citationMap, allowedMemoryIds)
         }
         val validCount = validatedClaims.count { it.isValid }
         val unsupportedCount = validatedClaims.count { !it.isValid }
@@ -40,7 +41,8 @@ class ClaimValidator(
 
     private suspend fun validateClaim(
         claim: Claim,
-        citationMap: Map<String, ReconciledCitation>
+        citationMap: Map<String, ReconciledCitation>,
+        allowedMemoryIds: Set<String>
     ): ValidatedClaim {
         val citationIds = claim.citationIds
         val memoryIds = claim.memory_object_ids
@@ -63,10 +65,16 @@ class ClaimValidator(
             }
         }
 
-        // Memory-object channel: validated as a distinct channel, OR with citationIds for claim support.
-        // For now, accept all memory IDs as valid (placeholder for future MemoryRepository validation).
-        val validMemoryIds = memoryIds.toMutableList()
+        // Memory-object channel: only accept memory IDs present in retrieved context.
+        val validMemoryIds = mutableListOf<String>()
         val invalidMemoryIds = mutableListOf<String>()
+        for (mid in memoryIds) {
+            if (mid in allowedMemoryIds) {
+                validMemoryIds.add(mid)
+            } else {
+                invalidMemoryIds.add(mid)
+            }
+        }
 
         // V1 check: if any citationIds are invalid, the claim fails (unless memory channel saves it)
         val v1Passed = invalidCitationIds.isEmpty()
@@ -88,10 +96,10 @@ class ClaimValidator(
             }
         }
 
-        // Determine overall validity
-        // Citation channel: V1 must pass AND entailment must pass for at least one valid citation
-        val citationChannelValid = citationIds.isEmpty() || (v1Passed && validCitationIds.isNotEmpty() && citationEntailmentPassed)
-        // Memory channel: OR with citation channel (all memory IDs considered valid for now)
+        // Determine overall validity (fail-closed: uncited claims with no memory IDs do not pass)
+        // Citation channel: requires at least one valid citation with passing entailment
+        val citationChannelValid = citationIds.isNotEmpty() && v1Passed && validCitationIds.isNotEmpty() && citationEntailmentPassed
+        // Memory channel: requires at least one validated memory ID and zero fabricated IDs
         val memoryChannelValid = memoryIds.isNotEmpty() && invalidMemoryIds.isEmpty()
         val isValid = citationChannelValid || memoryChannelValid
 
@@ -99,6 +107,9 @@ class ClaimValidator(
         var reason: String? = null
         if (!isValid) {
             val reasons = mutableListOf<String>()
+            if (citationIds.isEmpty() && memoryIds.isEmpty()) {
+                reasons.add("Claim has no supporting citations or memory references")
+            }
             if (citationIds.isNotEmpty() && !citationChannelValid) {
                 if (!v1Passed) {
                     reasons.add("Invalid citation IDs: ${invalidCitationIds.joinToString(", ")}")
@@ -109,7 +120,7 @@ class ClaimValidator(
                 }
             }
             if (memoryIds.isNotEmpty() && !memoryChannelValid) {
-                reasons.add("Memory object IDs invalid")
+                reasons.add("Invalid memory object IDs: ${invalidMemoryIds.joinToString(", ")}")
             }
             reason = reasons.joinToString("; ")
         }

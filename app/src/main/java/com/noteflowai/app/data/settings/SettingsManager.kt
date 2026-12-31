@@ -165,6 +165,16 @@ class SettingsManager(
         val DAILY_DIGEST_ENABLED = booleanPreferencesKey("daily_digest_enabled")
         val RECALL_REMINDERS_ENABLED = booleanPreferencesKey("recall_reminders_enabled")
 
+        // SAF Markdown Vault Sync (local Obsidian / Syncthing continuity)
+        val VAULT_SYNC_TREE_URI = stringPreferencesKey("vault_sync_tree_uri")
+        val VAULT_SYNC_LAST_EPOCH = longPreferencesKey("vault_sync_last_epoch")
+        val VAULT_SYNC_AUTO_ENABLED = booleanPreferencesKey("vault_sync_auto_enabled")
+
+        // Local MCP Server Mode (desktop AI bridge)
+        val MCP_SERVER_ENABLED = booleanPreferencesKey("mcp_server_enabled")
+        val MCP_SERVER_PORT = intPreferencesKey("mcp_server_port")
+        val MCP_SERVER_ALLOW_LAN = booleanPreferencesKey("mcp_server_allow_lan")
+
         // Memory Layer feature flags (Phase 1-7)
         val ENABLE_SOURCE_SEGMENTS = booleanPreferencesKey("enable_source_segments")
         val ENABLE_MEMORY_DATABASE = booleanPreferencesKey("enable_memory_database")
@@ -203,6 +213,8 @@ class SettingsManager(
         private const val ENC_DEEPGRAM_API_KEY = "enc_deepgram_api_key"
         private const val ENC_AI_SEARCH_API_KEY = "enc_ai_search_api_key"
         private const val ENC_AI_PRESETS = "enc_ai_presets"
+        private const val ENC_DRIVE_BACKUP_PASSWORD = "enc_drive_backup_password"
+        private const val ENC_MCP_AUTH_TOKEN = "enc_mcp_auth_token"
     }
 
     val whisperModel: Flow<String> = dataStore.data.map { it[WHISPER_MODEL] ?: "tiny" }
@@ -368,6 +380,42 @@ class SettingsManager(
     val deepgramApiKey: Flow<String> by lazy { _deepgramApiKey.asStateFlow() }
     val deepgramApiKeyBlocking: String
         get() = encryptedPrefs.getString(ENC_DEEPGRAM_API_KEY, "") ?: ""
+
+    private val _hasDriveBackupPassword by lazy {
+        MutableStateFlow((encryptedPrefs.getString(ENC_DRIVE_BACKUP_PASSWORD, "") ?: "").isNotBlank())
+    }
+    val hasDriveBackupPassword: Flow<Boolean> by lazy { _hasDriveBackupPassword.asStateFlow() }
+    val driveBackupPasswordBlocking: String
+        get() = encryptedPrefs.getString(ENC_DRIVE_BACKUP_PASSWORD, "") ?: ""
+
+    suspend fun setDriveBackupPassword(password: String) {
+        val trimmed = password.trim()
+        encryptedPrefs.edit().putString(ENC_DRIVE_BACKUP_PASSWORD, trimmed).commit()
+        _hasDriveBackupPassword.value = trimmed.isNotBlank()
+    }
+
+    private val _mcpAuthToken by lazy {
+        MutableStateFlow(encryptedPrefs.getString(ENC_MCP_AUTH_TOKEN, "") ?: "")
+    }
+    val mcpAuthToken: Flow<String> by lazy { _mcpAuthToken.asStateFlow() }
+
+    fun getOrCreateMcpAuthToken(): String {
+        val existing = encryptedPrefs.getString(ENC_MCP_AUTH_TOKEN, "") ?: ""
+        if (existing.length >= 32) {
+            if (_mcpAuthToken.value != existing) _mcpAuthToken.value = existing
+            return existing
+        }
+        return rotateMcpAuthToken()
+    }
+
+    fun rotateMcpAuthToken(): String {
+        val bytes = ByteArray(32)
+        java.security.SecureRandom().nextBytes(bytes)
+        val token = bytes.joinToString("") { "%02x".format(it) }
+        encryptedPrefs.edit().putString(ENC_MCP_AUTH_TOKEN, token).commit()
+        _mcpAuthToken.value = token
+        return token
+    }
 
     private val _aiPresets: MutableStateFlow<List<AiPreset>> by lazy {
         val json = encryptedPrefs.getString(ENC_AI_PRESETS, "[]") ?: "[]"
@@ -638,46 +686,46 @@ class SettingsManager(
         dataStore.edit { it[SMART_SNIPPETS_ENABLED] = enabled }
     }
 
-    // Memory Layer feature flags (Phase 1-7) — DataStore-backed
-    val enableSourceSegments: Flow<Boolean> = dataStore.data.map { it[ENABLE_SOURCE_SEGMENTS] ?: false }
+    // Memory Layer feature flags (Phase 1-7) — DataStore-backed (core layer ON by default)
+    val enableSourceSegments: Flow<Boolean> = dataStore.data.map { it[ENABLE_SOURCE_SEGMENTS] ?: true }
     val enableSourceSegmentsBlocking: Boolean
-        get() = runBlocking { dataStore.data.first()[ENABLE_SOURCE_SEGMENTS] ?: false }
+        get() = runBlocking { dataStore.data.first()[ENABLE_SOURCE_SEGMENTS] ?: true }
 
-    val enableMemoryDatabase: Flow<Boolean> = dataStore.data.map { it[ENABLE_MEMORY_DATABASE] ?: false }
+    val enableMemoryDatabase: Flow<Boolean> = dataStore.data.map { it[ENABLE_MEMORY_DATABASE] ?: true }
     val enableMemoryDatabaseBlocking: Boolean
-        get() = runBlocking { dataStore.data.first()[ENABLE_MEMORY_DATABASE] ?: false }
+        get() = runBlocking { dataStore.data.first()[ENABLE_MEMORY_DATABASE] ?: true }
 
-    val enableMemoryExtraction: Flow<Boolean> = dataStore.data.map { it[ENABLE_MEMORY_EXTRACTION] ?: false }
+    val enableMemoryExtraction: Flow<Boolean> = dataStore.data.map { it[ENABLE_MEMORY_EXTRACTION] ?: true }
     val enableMemoryExtractionBlocking: Boolean
-        get() = runBlocking { dataStore.data.first()[ENABLE_MEMORY_EXTRACTION] ?: false }
+        get() = runBlocking { dataStore.data.first()[ENABLE_MEMORY_EXTRACTION] ?: true }
 
-    val enableQueryPlanner: Flow<Boolean> = dataStore.data.map { it[ENABLE_QUERY_PLANNER] ?: false }
+    val enableQueryPlanner: Flow<Boolean> = dataStore.data.map { it[ENABLE_QUERY_PLANNER] ?: true }
     val enableQueryPlannerBlocking: Boolean
-        get() = runBlocking { dataStore.data.first()[ENABLE_QUERY_PLANNER] ?: false }
+        get() = runBlocking { dataStore.data.first()[ENABLE_QUERY_PLANNER] ?: true }
 
     val enableGroundedMemoryChat: Flow<Boolean> = dataStore.data.map { it[ENABLE_GROUNDED_MEMORY_CHAT] ?: false }
     val enableGroundedMemoryChatBlocking: Boolean
         get() = runBlocking { dataStore.data.first()[ENABLE_GROUNDED_MEMORY_CHAT] ?: false }
 
-    val enableDecisionTimeline: Flow<Boolean> = dataStore.data.map { it[ENABLE_DECISION_TIMELINE] ?: false }
+    val enableDecisionTimeline: Flow<Boolean> = dataStore.data.map { it[ENABLE_DECISION_TIMELINE] ?: true }
     val enableDecisionTimelineBlocking: Boolean
-        get() = runBlocking { dataStore.data.first()[ENABLE_DECISION_TIMELINE] ?: false }
+        get() = runBlocking { dataStore.data.first()[ENABLE_DECISION_TIMELINE] ?: true }
 
-    val enableCommitmentDashboard: Flow<Boolean> = dataStore.data.map { it[ENABLE_COMMITMENT_DASHBOARD] ?: false }
+    val enableCommitmentDashboard: Flow<Boolean> = dataStore.data.map { it[ENABLE_COMMITMENT_DASHBOARD] ?: true }
     val enableCommitmentDashboardBlocking: Boolean
-        get() = runBlocking { dataStore.data.first()[ENABLE_COMMITMENT_DASHBOARD] ?: false }
+        get() = runBlocking { dataStore.data.first()[ENABLE_COMMITMENT_DASHBOARD] ?: true }
 
-    val enableChangeAnalysis: Flow<Boolean> = dataStore.data.map { it[ENABLE_CHANGE_ANALYSIS] ?: false }
+    val enableChangeAnalysis: Flow<Boolean> = dataStore.data.map { it[ENABLE_CHANGE_ANALYSIS] ?: true }
     val enableChangeAnalysisBlocking: Boolean
-        get() = runBlocking { dataStore.data.first()[ENABLE_CHANGE_ANALYSIS] ?: false }
+        get() = runBlocking { dataStore.data.first()[ENABLE_CHANGE_ANALYSIS] ?: true }
 
-    val enableConflictDetection: Flow<Boolean> = dataStore.data.map { it[ENABLE_CONFLICT_DETECTION] ?: false }
+    val enableConflictDetection: Flow<Boolean> = dataStore.data.map { it[ENABLE_CONFLICT_DETECTION] ?: true }
     val enableConflictDetectionBlocking: Boolean
-        get() = runBlocking { dataStore.data.first()[ENABLE_CONFLICT_DETECTION] ?: false }
+        get() = runBlocking { dataStore.data.first()[ENABLE_CONFLICT_DETECTION] ?: true }
 
-    val enableWeeklyReview: Flow<Boolean> = dataStore.data.map { it[ENABLE_WEEKLY_REVIEW] ?: false }
+    val enableWeeklyReview: Flow<Boolean> = dataStore.data.map { it[ENABLE_WEEKLY_REVIEW] ?: true }
     val enableWeeklyReviewBlocking: Boolean
-        get() = runBlocking { dataStore.data.first()[ENABLE_WEEKLY_REVIEW] ?: false }
+        get() = runBlocking { dataStore.data.first()[ENABLE_WEEKLY_REVIEW] ?: true }
 
     val enableEvaluationDashboard: Flow<Boolean> = dataStore.data.map { it[ENABLE_EVALUATION_DASHBOARD] ?: false }
     val enableEvaluationDashboardBlocking: Boolean
@@ -795,9 +843,9 @@ class SettingsManager(
             dataStore.data.first()[LAST_CLOUD_BASE_URL] ?: "https://generativelanguage.googleapis.com/v1beta/openai/"
         }
 
-    val lastCloudModelName: Flow<String> = dataStore.data.map { it[LAST_CLOUD_MODEL_NAME] ?: "gemini-1.5-flash" }
+    val lastCloudModelName: Flow<String> = dataStore.data.map { it[LAST_CLOUD_MODEL_NAME] ?: "gemini-2.5-flash" }
     val lastCloudModelNameBlocking: String
-        get() = runBlocking { dataStore.data.first()[LAST_CLOUD_MODEL_NAME] ?: "gemini-1.5-flash" }
+        get() = runBlocking { dataStore.data.first()[LAST_CLOUD_MODEL_NAME] ?: "gemini-2.5-flash" }
 
     val lastCloudApiKeyBlocking: String
         get() {
@@ -861,7 +909,7 @@ class SettingsManager(
         val p = dataStore.data.first()
         val provider = p[LAST_CLOUD_PROVIDER] ?: "Gemini"
         val baseUrl = p[LAST_CLOUD_BASE_URL] ?: "https://generativelanguage.googleapis.com/v1beta/openai/"
-        val modelName = p[LAST_CLOUD_MODEL_NAME] ?: "gemini-1.5-flash"
+        val modelName = p[LAST_CLOUD_MODEL_NAME] ?: "gemini-2.5-flash"
         val apiKey = lastCloudApiKeyBlocking
         val systemPrompt = p[LAST_CLOUD_SYSTEM_PROMPT] ?: p[AI_SYSTEM_PROMPT] ?: "You are a helpful AI assistant."
         val temperature = p[LAST_CLOUD_TEMPERATURE] ?: p[AI_TEMPERATURE] ?: 0.7f
@@ -918,7 +966,7 @@ class SettingsManager(
             if (!isCurrentLocal) {
                 it[LAST_CLOUD_PROVIDER] = currentProvider
                 it[LAST_CLOUD_BASE_URL] = p[AI_BASE_URL] ?: "https://generativelanguage.googleapis.com/v1beta/openai/"
-                it[LAST_CLOUD_MODEL_NAME] = p[AI_MODEL_NAME] ?: "gemini-1.5-flash"
+                it[LAST_CLOUD_MODEL_NAME] = p[AI_MODEL_NAME] ?: "gemini-2.5-flash"
                 it[LAST_CLOUD_SYSTEM_PROMPT] = systemPrompt
                 it[LAST_CLOUD_TEMPERATURE] = temperature
                 it[LAST_CLOUD_PRESENCE_PENALTY] = presencePenalty
@@ -985,5 +1033,57 @@ class SettingsManager(
 
     suspend fun setRecallRemindersEnabled(enabled: Boolean) {
         dataStore.edit { it[RECALL_REMINDERS_ENABLED] = enabled }
+    }
+
+    // SAF Markdown Vault Sync settings
+    val vaultSyncTreeUri: Flow<String?> = dataStore.data.map { it[VAULT_SYNC_TREE_URI] }
+    val vaultSyncTreeUriBlocking: String?
+        get() = runBlocking { dataStore.data.first()[VAULT_SYNC_TREE_URI] }
+
+    suspend fun setVaultSyncTreeUri(uri: String?) {
+        dataStore.edit {
+            if (uri.isNullOrBlank()) it.remove(VAULT_SYNC_TREE_URI)
+            else it[VAULT_SYNC_TREE_URI] = uri
+        }
+    }
+
+    val vaultSyncLastEpoch: Flow<Long> = dataStore.data.map { it[VAULT_SYNC_LAST_EPOCH] ?: 0L }
+
+    suspend fun setVaultSyncLastEpoch(epochMs: Long) {
+        dataStore.edit { it[VAULT_SYNC_LAST_EPOCH] = epochMs }
+    }
+
+    val vaultSyncAutoEnabled: Flow<Boolean> = dataStore.data.map { it[VAULT_SYNC_AUTO_ENABLED] ?: false }
+    val vaultSyncAutoEnabledBlocking: Boolean
+        get() = runBlocking { dataStore.data.first()[VAULT_SYNC_AUTO_ENABLED] ?: false }
+
+    suspend fun setVaultSyncAutoEnabled(enabled: Boolean) {
+        dataStore.edit { it[VAULT_SYNC_AUTO_ENABLED] = enabled }
+    }
+
+    // Local MCP Server settings
+    val mcpServerEnabled: Flow<Boolean> = dataStore.data.map { it[MCP_SERVER_ENABLED] ?: false }
+    val mcpServerEnabledBlocking: Boolean
+        get() = runBlocking { dataStore.data.first()[MCP_SERVER_ENABLED] ?: false }
+
+    suspend fun setMcpServerEnabled(enabled: Boolean) {
+        dataStore.edit { it[MCP_SERVER_ENABLED] = enabled }
+    }
+
+    val mcpServerPort: Flow<Int> = dataStore.data.map { it[MCP_SERVER_PORT] ?: 8765 }
+    val mcpServerPortBlocking: Int
+        get() = runBlocking { dataStore.data.first()[MCP_SERVER_PORT] ?: 8765 }
+
+    suspend fun setMcpServerPort(port: Int) {
+        val safe = if (port in 1024..65535 && port != 27042 && port != 27043) port else 8765
+        dataStore.edit { it[MCP_SERVER_PORT] = safe }
+    }
+
+    val mcpAllowLan: Flow<Boolean> = dataStore.data.map { it[MCP_SERVER_ALLOW_LAN] ?: false }
+    val mcpAllowLanBlocking: Boolean
+        get() = runBlocking { dataStore.data.first()[MCP_SERVER_ALLOW_LAN] ?: false }
+
+    suspend fun setMcpAllowLan(allow: Boolean) {
+        dataStore.edit { it[MCP_SERVER_ALLOW_LAN] = allow }
     }
 }

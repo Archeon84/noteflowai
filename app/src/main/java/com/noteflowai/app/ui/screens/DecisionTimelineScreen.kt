@@ -39,7 +39,8 @@ fun DecisionTimelineScreen(
     decisionRepository: DecisionRepository,
     onBack: () -> Unit,
     onOpenNote: (String) -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    embedded: Boolean = false
 ) {
     var decisions by remember { mutableStateOf<List<Decision>>(emptyList()) }
     var sourceSegments by remember { mutableStateOf<Map<String, SourceSegment>>(emptyMap()) }
@@ -83,12 +84,7 @@ fun DecisionTimelineScreen(
         }
     }
 
-    com.noteflowai.app.ui.components.FreshScreen(
-        title = stringResource(R.string.decision_timeline_title),
-        onBack = onBack,
-        modifier = modifier,
-        backContentDescription = stringResource(R.string.common_back)
-    ) { padding ->
+    val bodyContent: @Composable (PaddingValues) -> Unit = { padding ->
         Column(modifier = Modifier.padding(padding)) {
             Text(
                 text = stringResource(R.string.decision_timeline_intro),
@@ -145,6 +141,21 @@ fun DecisionTimelineScreen(
                     }
                 }
             }
+        }
+    }
+
+    if (embedded) {
+        Box(modifier = modifier.fillMaxSize()) {
+            bodyContent(PaddingValues(0.dp))
+        }
+    } else {
+        com.noteflowai.app.ui.components.FreshScreen(
+            title = stringResource(R.string.decision_timeline_title),
+            onBack = onBack,
+            modifier = modifier,
+            backContentDescription = stringResource(R.string.common_back)
+        ) { padding ->
+            bodyContent(padding)
         }
     }
 }

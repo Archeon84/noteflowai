@@ -1,6 +1,8 @@
 package com.noteflowai.app
 
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -17,11 +19,17 @@ import com.noteflowai.app.ui.NoteFlowApp
 import com.noteflowai.app.ui.theme.NoteFlowTheme
 import com.noteflowai.app.viewmodel.MainViewModel
 
+sealed interface IncomingSharePayload {
+    data class SharedText(val subject: String?, val text: String) : IncomingSharePayload
+    data class SharedUris(val mimeType: String, val uris: List<Uri>) : IncomingSharePayload
+}
+
 class MainActivity : ComponentActivity() {
 
     private val widgetAction = mutableStateOf<String?>(null)
     private val deepLinkScreen = mutableStateOf<String?>(null)
     private val widgetOpenNoteFileName = mutableStateOf<String?>(null)
+    private val incomingShare = mutableStateOf<IncomingSharePayload?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -48,7 +56,8 @@ class MainActivity : ComponentActivity() {
                         viewModel = viewModel,
                         widgetAction = widgetAction,
                         deepLinkScreen = deepLinkScreen,
-                        widgetOpenNoteFileName = widgetOpenNoteFileName
+                        widgetOpenNoteFileName = widgetOpenNoteFileName,
+                        incomingShare = incomingShare
                     )
                 }
             }
@@ -79,6 +88,43 @@ class MainActivity : ComponentActivity() {
             widgetOpenNoteFileName.value = null
             deepLinkScreen.value = deepLink
         }
+        parseIncomingShare(intent)?.let { incomingShare.value = it }
+    }
+
+    @Suppress("DEPRECATION")
+    internal fun parseIncomingShare(intent: Intent?): IncomingSharePayload? {
+        if (intent == null) return null
+        return when (intent.action) {
+            Intent.ACTION_SEND -> {
+                val mime = intent.type.orEmpty().lowercase()
+                if (mime.startsWith("text/")) {
+                    val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+                    if (!sharedText.isNullOrBlank()) {
+                        IncomingSharePayload.SharedText(
+                            subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim()?.takeIf { it.isNotEmpty() },
+                            text = sharedText
+                        )
+                    } else null
+                } else {
+                    val uri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                    } else {
+                        intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                    }
+                    if (uri != null) IncomingSharePayload.SharedUris(mime.ifBlank { "*/*" }, listOf(uri)) else null
+                }
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val mime = intent.type.orEmpty().lowercase().ifBlank { "*/*" }
+                val uris: List<Uri> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+                } else {
+                    intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
+                }
+                if (uris.isNotEmpty()) IncomingSharePayload.SharedUris(mime, uris) else null
+            }
+            else -> null
+        }
     }
 
     private fun validatedScreenName(screen: String?): String? {
@@ -100,9 +146,12 @@ class MainActivity : ComponentActivity() {
             "settings" -> "SETTINGS"
             "digest" -> "DIGEST"
             "memory" -> "MEMORY"
+            "action_center" -> "ACTION_CENTER"
             "graph" -> "GRAPH"
             "conflict", "conflicts" -> "CONFLICT_DETECTION"
             "review" -> "WEEKLY_REVIEW"
+            "commitments" -> "COMMITMENT_DASHBOARD"
+            "new_note" -> "NEW_NOTE"
             else -> null
         }
     }
@@ -118,7 +167,7 @@ class MainActivity : ComponentActivity() {
 
         private val ALLOWED_NAVIGATE_SCREENS = setOf(
             "HOME", "RECORD", "NOTES", "NOTE_DETAIL", "SCAN", "YOUTUBE", "DOCUMENT",
-            "CHAT", "SETTINGS", "GRAPH", "MEMORY", "DIGEST", "MEMORY_INBOX",
+            "CHAT", "SETTINGS", "GRAPH", "MEMORY", "DIGEST", "ACTION_CENTER", "MEMORY_INBOX",
             "DECISION_TIMELINE", "COMMITMENT_DASHBOARD", "CHANGE_ANALYSIS",
             "CONFLICT_DETECTION", "WEEKLY_REVIEW", "EVALUATION", "TIMELINE",
             "PRIVACY_DASHBOARD"

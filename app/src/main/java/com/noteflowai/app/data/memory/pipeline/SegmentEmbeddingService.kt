@@ -4,13 +4,17 @@ import android.content.Context
 import android.util.Log
 import com.google.gson.Gson
 import com.noteflowai.app.data.ConnectivityChecker
+import com.noteflowai.app.data.memory.db.MemoryDatabase
+import com.noteflowai.app.data.memory.model.VectorEmbeddingEntity
 import com.noteflowai.app.data.memory.repository.SourceSegmentRepository
 import com.noteflowai.app.data.search.EmbeddingIndex
+import com.noteflowai.app.data.search.Int8VectorCodec
 import com.noteflowai.app.data.search.OnDeviceEmbedder
 import com.noteflowai.app.data.search.RemoteEmbeddingClient
 import com.noteflowai.app.data.settings.SettingsManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -55,7 +59,7 @@ class SegmentEmbeddingService(
                 INSTANCE ?: SegmentEmbeddingService(
                     context.applicationContext,
                     SourceSegmentRepository(context),
-                    OnDeviceEmbedder(),
+                    OnDeviceEmbedder.getInstance(),
                     RemoteEmbeddingClient(),
                     SettingsManager.getInstance(context)
                 ).also { INSTANCE = it }
@@ -240,8 +244,10 @@ class SegmentEmbeddingService(
                 Log.w(TAG, "Query dimension ${queryVector.size} != segment index dimension $dimensions")
                 return@withContext emptyList()
             }
+            val queryUnit = Int8VectorCodec.normalizeUnit(queryVector)
             embeddings.values.mapNotNull { entry ->
-                val score = cosineSimilarity(queryVector, entry.vector)
+                val q = Int8VectorCodec.quantize(entry.vector)
+                val score = Int8VectorCodec.dotCosine(queryUnit, q.bytes, q.scale)
                 if (score >= EmbeddingIndex.MIN_COSINE_SIMILARITY) {
                     SegmentEmbeddingHit(entry.segmentId, entry.sourceId, score)
                 } else {
@@ -258,7 +264,23 @@ class SegmentEmbeddingService(
                 embeddings[id]?.sourceId == sourceId && id !in validSegmentIds
             }
             stale.forEach { embeddings.remove(it) }
-            if (stale.isNotEmpty()) persist()
+            if (stale.isNotEmpty()) persist(activeFingerprint ?: EmbeddingIndex.MODEL_FINGERPRINT)
+        }
+    }
+
+    /** Re-key embeddings when a source (note or recording) is renamed. */
+    suspend fun renameSource(oldSourceId: String, newSourceId: String) = withContext(Dispatchers.IO) {
+        if (oldSourceId == newSourceId) return@withContext
+        ensureLoaded()
+        writeMutex.withLock {
+            var changed = false
+            for ((segId, entry) in embeddings.entries.toList()) {
+                if (entry.sourceId == oldSourceId) {
+                    embeddings[segId] = entry.copy(sourceId = newSourceId)
+                    changed = true
+                }
+            }
+            if (changed) persist(activeFingerprint ?: EmbeddingIndex.MODEL_FINGERPRINT)
         }
     }
 
@@ -285,47 +307,75 @@ class SegmentEmbeddingService(
             dimensions = 0
             activeFingerprint = null
             loaded = true
+            try {
+                MemoryDatabase.getInstance(context).vectorEmbeddingDao().deleteByType("SEGMENT")
+            } catch (_: UnsatisfiedLinkError) {
+            } catch (_: Exception) {
+            }
             embeddingFile().delete()
         }
     }
 
-    // ── Persistence (segment-scoped, mirroring EmbeddingIndex) ─────────
+    // ── Persistence (SQLCipher Int8 primary + encrypted JSON fallback) ──
 
     private suspend fun ensureLoaded() {
         if (loaded) return
         writeMutex.withLock {
             if (loaded) return
-            val file = embeddingFile()
-            if (file.exists()) {
-                try {
-                    val wrapped = java.io.BufferedReader(
-                        java.io.InputStreamReader(java.io.FileInputStream(file), Charsets.UTF_8),
-                        32768
-                    ).use { reader ->
-                        gson.fromJson(reader, PersistedSegmentEmbeddings::class.java)
-                    }
-                    // Phase 2: accept remote fingerprints ("remote-<provider>-<model>")
-                    // exactly like EmbeddingIndex.isKnownFingerprint. The old
-                    // on-device-only check treated remote-persisted vectors as
-                    // stale on every cold start → perpetual re-embedding loop.
-                    val fp = wrapped?.fingerprint
-                    val valid = fp == EmbeddingIndex.MODEL_FINGERPRINT ||
-                            (fp != null && fp.startsWith("remote-"))
-                    if (!valid) {
-                        // Either a legacy bare list (pre-fingerprint) or vectors from an
-                        // older embedding model — both live in a stale vector space.
-                        Log.i(TAG, "Stale segment embeddings (model fingerprint mismatch) — will re-embed")
+            val loadedFromDb = try {
+                val rows = MemoryDatabase.getInstance(context).vectorEmbeddingDao().getByType("SEGMENT")
+                if (rows.isNotEmpty()) {
+                    val fp = rows.first().fingerprint
+                    val valid = fp == EmbeddingIndex.MODEL_FINGERPRINT || fp.startsWith("remote-")
+                    if (valid) {
                         embeddings.clear()
-                        dimensions = 0
-                        activeFingerprint = null
-                    } else {
-                        embeddings.clear()
-                        wrapped.entries.forEach { embeddings[it.segmentId] = it }
+                        for (r in rows) {
+                            if (r.fingerprint == fp) {
+                                embeddings[r.ownerId] = SegmentEmbedding(
+                                    segmentId = r.ownerId,
+                                    sourceId = r.sourceId,
+                                    vector = Int8VectorCodec.dequantize(r.quantizedVector, r.scale)
+                                )
+                            }
+                        }
                         dimensions = embeddings.values.firstOrNull()?.vector?.size ?: 0
                         activeFingerprint = fp
+                        true
+                    } else {
+                        false
                     }
-                } catch (e: Exception) {
-                    Log.w(TAG, "Failed to load segment embeddings: ${e.message}")
+                } else {
+                    false
+                }
+            } catch (_: UnsatisfiedLinkError) {
+                false
+            } catch (_: Exception) {
+                false
+            }
+
+            if (!loadedFromDb) {
+                val file = embeddingFile()
+                if (file.exists()) {
+                    try {
+                        val raw = com.noteflowai.app.security.EncryptedFileStore.readText(file)
+                        val wrapped = gson.fromJson(raw, PersistedSegmentEmbeddings::class.java)
+                        val fp = wrapped?.fingerprint
+                        val valid = fp == EmbeddingIndex.MODEL_FINGERPRINT ||
+                            (fp != null && fp.startsWith("remote-"))
+                        if (!valid) {
+                            Log.i(TAG, "Stale segment embeddings (model fingerprint mismatch) — will re-embed")
+                            embeddings.clear()
+                            dimensions = 0
+                            activeFingerprint = null
+                        } else {
+                            embeddings.clear()
+                            wrapped.entries.forEach { embeddings[it.segmentId] = it }
+                            dimensions = embeddings.values.firstOrNull()?.vector?.size ?: 0
+                            activeFingerprint = fp
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Failed to load segment embeddings: ${e.message}")
+                    }
                 }
             }
             loaded = true
@@ -333,12 +383,39 @@ class SegmentEmbeddingService(
     }
 
     private fun persist(fingerprint: String = EmbeddingIndex.MODEL_FINGERPRINT) {
-        val file = embeddingFile()
-        // Snapshot under no lock here — callers hold writeMutex for
-        // mutate+persist sequences. Stream directly to disk via writeStream to avoid OOM.
-        val data = PersistedSegmentEmbeddings(fingerprint, embeddings.values)
-        com.noteflowai.app.data.AtomicJsonFile.writeStream(file) { writer ->
-            gson.toJson(data, writer)
+        val snapshot = embeddings.values.toList()
+        val savedToDb = try {
+            val rows = snapshot.map { entry ->
+                val q = Int8VectorCodec.quantize(entry.vector)
+                VectorEmbeddingEntity(
+                    id = "SEG:${entry.segmentId}",
+                    ownerType = "SEGMENT",
+                    ownerId = entry.segmentId,
+                    sourceId = entry.sourceId,
+                    chunkIndex = 0,
+                    lastModifiedEpoch = System.currentTimeMillis(),
+                    fingerprint = fingerprint,
+                    dimensions = q.dimensions,
+                    scale = q.scale,
+                    norm = q.norm,
+                    quantizedVector = q.bytes
+                )
+            }
+            runBlocking {
+                val dao = MemoryDatabase.getInstance(context).vectorEmbeddingDao()
+                dao.deleteByType("SEGMENT")
+                if (rows.isNotEmpty()) dao.upsertAll(rows)
+            }
+            true
+        } catch (_: UnsatisfiedLinkError) {
+            false
+        } catch (_: Exception) {
+            false
+        }
+        if (!savedToDb) {
+            val file = embeddingFile()
+            val data = PersistedSegmentEmbeddings(fingerprint, snapshot)
+            com.noteflowai.app.security.EncryptedFileStore.writeText(file, gson.toJson(data))
         }
     }
 

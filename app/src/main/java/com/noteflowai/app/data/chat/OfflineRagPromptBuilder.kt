@@ -73,11 +73,11 @@ object OfflineRagPromptBuilder {
             appendLine("   - Format records cleanly as: - **Name**: <Exact Date> [1]")
             appendLine("   - Example:")
             appendLine("     Note Evidence:")
-            appendLine("     Muhammad Hamizan Hakimi - First Son")
-            appendLine("     - 3 May 2008")
-            appendLine("     - 080503-14-1589")
+            appendLine("     Alex Tan - Lead Engineer")
+            appendLine("     - 15 January 1990")
+            appendLine("     - 900115-10-1234")
             appendLine("     Correct Output:")
-            appendLine("     - **Muhammad Hamizan Hakimi**: 3 May 2008 [1]")
+            appendLine("     - **Alex Tan**: 15 January 1990 [1]")
             appendLine("     (Never mix IC digits into the birth date. Never add extra zeros or drop digits.)")
             appendLine("   - Note metadata timestamps ('Created:' or 'Modified:' in headers) and [TEMPORAL CONTEXT] represent when notes were saved; do NOT confuse them with dates written inside note content.")
         }.trim()
@@ -103,11 +103,11 @@ object OfflineRagPromptBuilder {
    - Format records cleanly as: - **Name**: <Exact Date> [1]
    - Example:
      Note Evidence:
-     Muhammad Hamizan Hakimi - First Son
-     - 3 May 2008
-     - 080503-14-1589
+     Alex Tan - Lead Engineer
+     - 15 January 1990
+     - 900115-10-1234
      Correct Output:
-     - **Muhammad Hamizan Hakimi**: 3 May 2008 [1]
+     - **Alex Tan**: 15 January 1990 [1]
      (Never mix IC digits into the birth date. Never add extra zeros or drop digits.)
    - Do NOT confuse note metadata dates (Created/Modified) with dates inside note content.
 """.trim()
@@ -204,22 +204,26 @@ object OfflineRagPromptBuilder {
         if (Regex("\\[\\d+\\]").containsMatchIn(text)) return text
 
         val lines = text.split("\n")
+        val bulletPrefixRegex = Regex("^(\\s*[-*]\\s+)")
         val processedLines = lines.map { line ->
-            if (line.isBlank() || line.startsWith("#") || line.startsWith("-") || line.startsWith("*")) {
+            if (line.isBlank() || line.trimStart().startsWith("#")) {
                 line
             } else {
-                // Split line into sentences
-                val sentences = line.split(Regex("(?<=[.!?])\\s+"))
-                sentences.joinToString(" ") { sentence ->
+                val bulletMatch = bulletPrefixRegex.find(line)
+                val prefix = bulletMatch?.value.orEmpty()
+                val body = if (bulletMatch != null) line.substring(bulletMatch.range.last + 1) else line
+                // Split line body into sentences (Unicode/CJK-safe)
+                val sentences = body.split(Regex("(?<=[。！？])|(?<=[.!?])\\s+"))
+                prefix + sentences.joinToString(" ") { sentence ->
                     val cleanSentence = sentence.trim()
-                    if (cleanSentence.length < 15) return@joinToString sentence
+                    val hasCjk = cleanSentence.any(com.noteflowai.app.data.search.UnicodeTokenizer::isCjkChar)
+                    if (cleanSentence.length < if (hasCjk) 6 else 15) return@joinToString sentence
 
-                    val words = cleanSentence.lowercase()
-                        .replace(Regex("[^a-z0-9\\s]"), "")
-                        .split(Regex("\\s+"))
-                        .filter { it.length >= 3 && it !in STOP_WORDS }
+                    val words = com.noteflowai.app.data.search.UnicodeTokenizer
+                        .tokenizeUnicodeAndCjk(cleanSentence, minLatinLen = 3, filterStopWords = false)
+                        .filter { it !in STOP_WORDS }
 
-                    if (words.size < 3) return@joinToString sentence
+                    if (words.size < if (hasCjk) 2 else 3) return@joinToString sentence
 
                     // Never attach citations to refusal or lack-of-evidence statements
                     if (isRefusalResponse(cleanSentence)) {
@@ -245,7 +249,9 @@ object OfflineRagPromptBuilder {
 
                     if (bestSourceIndex >= 0) {
                         val citationTag = " [${bestSourceIndex + 1}]"
-                        if (cleanSentence.endsWith(".") || cleanSentence.endsWith("!") || cleanSentence.endsWith("?")) {
+                        if (cleanSentence.endsWith(".") || cleanSentence.endsWith("!") || cleanSentence.endsWith("?") ||
+                            cleanSentence.endsWith("。") || cleanSentence.endsWith("！") || cleanSentence.endsWith("？")
+                        ) {
                             val punctuation = cleanSentence.takeLast(1)
                             cleanSentence.dropLast(1).trimEnd() + citationTag + punctuation
                         } else {
@@ -568,53 +574,58 @@ object OfflineRagPromptBuilder {
             canonicalDates.add(CanonicalDate(day, month, year, match.value))
         }
 
-        // Reconcile DMY dates in response (allowing distorted 3-digit or 5-digit years, e.g. "20008" or "208")
+        // Reconcile DMY dates in response ONLY when year is malformed (not 4 digits, e.g. "20008" or "208")
+        // and there is a single unambiguous canonical match for (day, month).
         val responseDmyRegex = Regex("""\b(\d{1,2})\s+($MONTH_PATTERN_STR)\s+(\d{3,5})\b""", RegexOption.IGNORE_CASE)
         cleaned = responseDmyRegex.replace(cleaned) { match ->
             val day = match.groupValues[1].toIntOrNull()
             val month = match.groupValues[2]
             val year = match.groupValues[3]
+            if (year.length == 4) return@replace match.value
 
-            val matchedCanonical = canonicalDates.firstOrNull { cd ->
+            val matchingCanonicals = canonicalDates.filter { cd ->
                 cd.day == day && cd.month.equals(month, ignoreCase = true)
-            }
+            }.distinctBy { it.year }
 
-            if (matchedCanonical != null && matchedCanonical.year != year) {
+            if (matchingCanonicals.size == 1) {
+                val matchedCanonical = matchingCanonicals.first()
                 "${match.groupValues[1]} ${matchedCanonical.month} ${matchedCanonical.year}"
             } else {
                 match.value
             }
         }
 
-        // Reconcile MDY dates in response
+        // Reconcile MDY dates in response ONLY when year is malformed (not 4 digits)
+        // and there is a single unambiguous canonical match for (day, month).
         val responseMdyRegex = Regex("""\b($MONTH_PATTERN_STR)\s+(\d{1,2}),?\s+(\d{3,5})\b""", RegexOption.IGNORE_CASE)
         cleaned = responseMdyRegex.replace(cleaned) { match ->
             val month = match.groupValues[1]
             val day = match.groupValues[2].toIntOrNull()
             val year = match.groupValues[3]
+            if (year.length == 4) return@replace match.value
 
-            val matchedCanonical = canonicalDates.firstOrNull { cd ->
+            val matchingCanonicals = canonicalDates.filter { cd ->
                 cd.day == day && cd.month.equals(month, ignoreCase = true)
-            }
+            }.distinctBy { it.year }
 
-            if (matchedCanonical != null && matchedCanonical.year != year) {
+            if (matchingCanonicals.size == 1) {
+                val matchedCanonical = matchingCanonicals.first()
                 "${matchedCanonical.month} ${match.groupValues[2]}, ${matchedCanonical.year}"
             } else {
                 match.value
             }
         }
 
-        // Step 5: Reconcile identity card numbers (e.g. NRIC 560220-08-5049)
-        val canonicalIcs = CANONICAL_IC_REGEX.findAll(allEvidence).map { it.value }.toList()
+        // Step 5: Reconcile malformed/truncated identity card numbers (never overwrite a valid 6-2-4 NRIC)
+        val canonicalIcs = CANONICAL_IC_REGEX.findAll(allEvidence).map { it.value }.distinct().toList()
         if (canonicalIcs.isNotEmpty()) {
             val responseIcRegex = Regex("""\b(\d{6})[- ]?(\d{2})[- ]?(\d{3,5})\b""")
             cleaned = responseIcRegex.replace(cleaned) { match ->
+                if (CANONICAL_IC_REGEX.matches(match.value)) return@replace match.value
                 val prefix = match.groupValues[1]
                 val mid = match.groupValues[2]
-                val matchedIc = canonicalIcs.firstOrNull { ic ->
-                    ic.startsWith("$prefix-$mid") || ic.startsWith(prefix)
-                }
-                matchedIc ?: match.value
+                val matches = canonicalIcs.filter { ic -> ic.startsWith("$prefix-$mid-") }
+                if (matches.size == 1) matches.first() else match.value
             }
         }
 

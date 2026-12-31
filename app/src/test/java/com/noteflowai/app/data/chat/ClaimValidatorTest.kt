@@ -94,7 +94,7 @@ class ClaimValidatorTest {
     }
 
     @Test
-    fun `memory-object channel validates OR with citationIds`() = runTest {
+    fun `memory-object channel validates OR with citationIds when known in retrieved context`() = runTest {
         val recCitations = listOf(
             reconciledCitation(citation("cite-1"))
         )
@@ -106,11 +106,42 @@ class ClaimValidatorTest {
             )
         )
 
-        val validated = validator.validate(response, recCitations)
+        val validated = validator.validate(response, recCitations, knownMemoryObjectIds = setOf("mem-1"))
 
         assertTrue(validated.validatedClaims[0].isValid)
         assertEquals(listOf("mem-1"), validated.validatedClaims[0].validMemoryIds)
         assertEquals(1, validated.validClaims)
+    }
+
+    @Test
+    fun `uncited claim without memory ids is rejected fail-closed`() = runTest {
+        val recCitations = listOf(reconciledCitation(citation("cite-1")))
+        val response = GroundedChatResponse(
+            answer = "Unverified statement.",
+            citations = listOf(citation("cite-1")),
+            claims = listOf(claim("Unverified statement.", citationIds = emptyList(), memoryObjectIds = emptyList()))
+        )
+
+        val validated = validator.validate(response, recCitations)
+
+        assertFalse(validated.validatedClaims[0].isValid)
+        assertEquals(1, validated.unsupportedClaims)
+        assertTrue(validated.validatedClaims[0].reason?.contains("no supporting citations") == true)
+    }
+
+    @Test
+    fun `fabricated memory object id is rejected`() = runTest {
+        val recCitations = listOf(reconciledCitation(citation("cite-1")))
+        val response = GroundedChatResponse(
+            answer = "The supplier was ACME Corp.",
+            citations = listOf(citation("cite-1")),
+            claims = listOf(claim("The supplier was ACME Corp.", citationIds = emptyList(), memoryObjectIds = listOf("mem_xyz789")))
+        )
+
+        val validated = validator.validate(response, recCitations, knownMemoryObjectIds = setOf("mem-real-1"))
+
+        assertFalse(validated.validatedClaims[0].isValid)
+        assertTrue(validated.validatedClaims[0].invalidMemoryIds.contains("mem_xyz789"))
     }
 
     @Test

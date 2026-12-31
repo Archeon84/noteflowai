@@ -98,8 +98,11 @@ def main() -> int:
                             "passed": r.passed,
                             "checks": r.checks,
                             "failures": r.failures,
+                            "user": case.get("user", ""),
+                            "system": case.get("system", ""),
+                            "response": pred["response"],
                         }
-                        for r in results
+                        for case, pred, r in zip(cases, pred_rows, results)
                     ],
                 },
                 indent=2,

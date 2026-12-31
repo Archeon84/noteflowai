@@ -85,12 +85,36 @@ class GteTokenizer(tokenizerFile: File) {
     fun encode(text: String): LongArray {
         if (text.isBlank()) return LongArray(0)
 
-        // Split text by whitespace, preserving word boundaries
-        val words = text.trim().split(Regex("\\s+"))
-        val result = mutableListOf<Long>()
+        // Split text by whitespace, and further chunk long spaceless runs (e.g. CJK paragraphs)
+        // at punctuation or 64-char boundaries so Viterbi stays fast and accurate.
+        val rawWords = text.trim().split(Regex("\\s+"))
+        val words = ArrayList<String>(rawWords.size)
+        for (raw in rawWords) {
+            if (raw.length <= 64) {
+                if (raw.isNotEmpty()) words.add(raw)
+                continue
+            }
+            var start = 0
+            while (start < raw.length) {
+                val maxEnd = min(start + 64, raw.length)
+                var end = maxEnd
+                if (maxEnd < raw.length) {
+                    for (i in maxEnd downTo (start + 16)) {
+                        val ch = raw[i - 1]
+                        if (ch == '。' || ch == '！' || ch == '？' || ch == '，' || ch == '、' || ch == '；' || ch == '.' || ch == ',' || ch == ';' || ch == '!' || ch == '?') {
+                            end = i
+                            break
+                        }
+                    }
+                }
+                val slice = raw.substring(start, end)
+                if (slice.isNotEmpty()) words.add(slice)
+                start = end
+            }
+        }
 
-        for ((index, rawWord) in words.withIndex()) {
-            if (rawWord.isEmpty()) continue
+        val result = mutableListOf<Long>()
+        for (rawWord in words) {
             val wordWithMeta = METASPACE + rawWord
             val tokenized = tokenizeWord(wordWithMeta)
             for (t in tokenized) {
@@ -122,15 +146,25 @@ class GteTokenizer(tokenizerFile: File) {
         for (i in 0 until len) {
             if (dp[i] == Float.NEGATIVE_INFINITY) continue
             val maxSubLen = min(len - i, MAX_WORD_PIECE_LEN)
+            var matchedAtI = false
             for (l in 1..maxSubLen) {
                 val sub = word.substring(i, i + l)
                 val score = pieceToScore[sub]
                 if (score != null) {
+                    matchedAtI = true
                     val candidate = dp[i] + score
                     if (candidate > dp[i + l]) {
                         dp[i + l] = candidate
                         prev[i + l] = i
                     }
+                }
+            }
+            // Fallback single-char <unk> transition so one unknown char/emoji never collapses a CJK run.
+            if (!matchedAtI && i < len) {
+                val fallbackCandidate = dp[i] - 20.0f
+                if (fallbackCandidate > dp[i + 1]) {
+                    dp[i + 1] = fallbackCandidate
+                    prev[i + 1] = i
                 }
             }
         }

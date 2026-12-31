@@ -37,9 +37,9 @@ class DeepgramRepository {
     private val gson = Gson()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    // File transcription result cache: MD5(file bytes) -> transcript
-    private val fileTranscriptionCache = object : LinkedHashMap<String, String>(256, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean {
+    // File transcription result cache: MD5(file bytes)|language -> detailed result
+    private val fileTranscriptionCache = object : LinkedHashMap<String, TranscriptionResult>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TranscriptionResult>?): Boolean {
             return size > 100
         }
     }
@@ -73,7 +73,100 @@ class DeepgramRepository {
         Error
     }
 
-    suspend fun transcribeFile(file: File, apiKey: String, language: String = "en"): String {
+    internal fun buildListenUrl(language: String, streaming: Boolean = false): HttpUrl {
+        val model = if (language == "multi" || language.isEmpty()) "nova-3" else "nova-2"
+        val urlBuilder = "https://api.deepgram.com/v1/listen".toHttpUrl().newBuilder()
+            .addQueryParameter("model", model)
+            .addQueryParameter("language", language)
+
+        if (streaming) {
+            urlBuilder
+                .addQueryParameter("encoding", "linear16")
+                .addQueryParameter("sample_rate", "16000")
+                .addQueryParameter("channels", "1")
+                .addQueryParameter("interim_results", "true")
+                .addQueryParameter("endpointing", "300")
+                .addQueryParameter("utterance_end_ms", "1000")
+        } else {
+            urlBuilder
+                .addQueryParameter("smart_format", "true")
+                .addQueryParameter("diarize", "true")
+                .addQueryParameter("utterances", "true")
+        }
+
+        // Only inject Malaysian/Manglish slang hints for Malay or multilingual detection.
+        val includeSlang = language == "ms" || language == "multi" || language.isEmpty()
+        if (includeSlang) {
+            if (model == "nova-3") {
+                // nova-3 keyterm expects bare terms without ":weight".
+                slangKeywords.forEach { urlBuilder.addQueryParameter("keyterm", it) }
+            } else {
+                slangKeywords.forEach { kw ->
+                    urlBuilder.addQueryParameter("keywords", if (streaming) kw else "$kw:3")
+                }
+            }
+        }
+        return urlBuilder.build()
+    }
+
+    internal fun parseDetailedResponse(json: String, language: String): TranscriptionResult {
+        if (json.isBlank()) return TranscriptionResult("", emptyList(), "deepgram", language)
+        val res = gson.fromJson(json, DeepgramResponse::class.java)
+        val alt = res?.results?.channels?.firstOrNull()?.alternatives?.firstOrNull()
+        val rawUtterances = res?.results?.utterances.orEmpty()
+        val segments = rawUtterances
+            .filter { it.transcript.isNotBlank() }
+            .map { u ->
+                TranscriptionSegment(
+                    text = u.transcript.trim(),
+                    startMs = (u.start * 1000.0).toLong().coerceAtLeast(0L),
+                    endMs = (u.end * 1000.0).toLong().coerceAtLeast((u.start * 1000.0).toLong().coerceAtLeast(0L)),
+                    speaker = u.speaker?.let { "Speaker ${it + 1}" },
+                    confidence = u.confidence
+                )
+            }
+
+        val distinctSpeakers = segments.mapNotNull { it.speaker }.distinct()
+        val formattedText = if (distinctSpeakers.size > 1) {
+            // Merge adjacent utterances from the same speaker for readable meeting minutes.
+            val turns = mutableListOf<Triple<String, Long, StringBuilder>>()
+            for (seg in segments) {
+                val spk = seg.speaker ?: "Speaker 1"
+                val last = turns.lastOrNull()
+                if (last != null && last.first == spk) {
+                    last.third.append(' ').append(seg.text)
+                } else {
+                    turns.add(Triple(spk, seg.startMs, StringBuilder(seg.text)))
+                }
+            }
+            turns.joinToString("\n\n") { (speaker, startMs, text) ->
+                val totalSec = startMs / 1000L
+                val mm = totalSec / 60L
+                val ss = totalSec % 60L
+                "**$speaker** [${"%02d:%02d".format(mm, ss)}]\n${text.toString().trim()}"
+            }
+        } else {
+            alt?.paragraphs?.transcript?.takeIf { it.isNotBlank() }
+                ?: alt?.transcript?.takeIf { it.isNotBlank() }
+                ?: segments.joinToString(" ") { it.text }
+        }
+
+        return TranscriptionResult(
+            formattedText = formattedText,
+            segments = segments,
+            engine = "deepgram",
+            language = language
+        )
+    }
+
+    suspend fun transcribeFile(file: File, apiKey: String, language: String = "en"): String =
+        transcribeFileDetailed(file, apiKey, language).formattedText
+
+    suspend fun transcribeFileDetailed(
+        file: File,
+        apiKey: String,
+        language: String = "en"
+    ): TranscriptionResult {
         if (!file.exists()) {
             throw java.io.FileNotFoundException("Audio file not found: ${file.absolutePath}")
         }
@@ -107,7 +200,7 @@ class DeepgramRepository {
             else -> "audio/wav"
         }
 
-        // Preprocess WAV files: trim silence + normalize amplitude
+        // Preprocess WAV files: streaming normalize + trim leading/trailing silence
         val fileToSend = if (contentType == "audio/wav") {
             preprocessWav(file) ?: file
         } else {
@@ -115,19 +208,8 @@ class DeepgramRepository {
         }
 
         val requestBody = fileToSend.asRequestBody(contentType.toMediaType())
-        // Use nova-2 for single-language (faster), nova-3 for multi-language
-        val model = if (language == "multi" || language.isEmpty()) "nova-3" else "nova-2"
-        val urlBuilder = "https://api.deepgram.com/v1/listen".toHttpUrl().newBuilder()
-            .addQueryParameter("model", model)
-            .addQueryParameter("language", language)
-            .addQueryParameter("smart_format", "true")
-
-        // nova-3 uses "keyterm", nova-2 uses "keywords"
-        val keywordParam = if (model == "nova-3") "keyterm" else "keywords"
-        slangKeywords.forEach { urlBuilder.addQueryParameter(keywordParam, "$it:3") }
-
         val request = Request.Builder()
-            .url(urlBuilder.build())
+            .url(buildListenUrl(language, streaming = false))
             .addHeader("Authorization", "Token $apiKey")
             .post(requestBody)
             .build()
@@ -135,7 +217,6 @@ class DeepgramRepository {
         android.util.Log.i("Deepgram", "Starting file transcription: ${file.name} (${file.length()} bytes, $contentType)")
 
         // Adaptive timeout: larger files need longer read timeout
-        // ~30s base + 1s per 100KB of audio, capped at 10 minutes
         val fileSizeMB = file.length() / (1024 * 1024)
         val readTimeoutSec = (30 + fileSizeMB * 10).coerceIn(60, 600).toInt()
         val adaptiveClient = client.newBuilder()
@@ -145,10 +226,10 @@ class DeepgramRepository {
 
         val startTime = System.currentTimeMillis()
         return withContext(Dispatchers.IO) {
-            retryWithBackoff(maxAttempts = 3, baseDelayMs = 1000) {
-                val call = adaptiveClient.newCall(request)
-                try {
-                    val transcript = call.execute().use { response ->
+            try {
+                retryWithBackoff(maxAttempts = 3, baseDelayMs = 1000) {
+                    val call = adaptiveClient.newCall(request)
+                    val parsed = call.execute().use { response ->
                         val elapsed = System.currentTimeMillis() - startTime
                         android.util.Log.i("Deepgram", "Response: HTTP ${response.code} (${elapsed}ms)")
                         if (!response.isSuccessful) {
@@ -162,27 +243,23 @@ class DeepgramRepository {
                         }
                         val json = response.body?.string() ?: ""
                         android.util.Log.i("Deepgram", "Response body: ${json.length} chars")
-                        val res = gson.fromJson(json, DeepgramResponse::class.java)
-                        val alt = res.results.channels.firstOrNull()?.alternatives?.firstOrNull()
-                        alt?.paragraphs?.transcript
-                            ?: alt?.transcript
-                            ?: ""
+                        parseDetailedResponse(json, language)
                     }
                     val totalElapsed = System.currentTimeMillis() - startTime
+                    val transcript = parsed.formattedText
                     val wpm = if (totalElapsed > 0 && transcript.isNotBlank()) String.format("%.0f", transcript.split(Regex("\\s+")).size * 60000.0 / totalElapsed) else "N/A"
-                    android.util.Log.i("Deepgram", "Transcript length: ${transcript.length} chars, ${totalElapsed}ms, ~${wpm} wpm equivalent")
-                    // Store in file transcription cache
+                    android.util.Log.i("Deepgram", "Transcript length: ${transcript.length} chars, ${parsed.segments.size} utterances, ${totalElapsed}ms, ~${wpm} wpm equivalent")
                     if (transcript.isNotBlank()) {
                         synchronized(fileTranscriptionCache) {
-                            fileTranscriptionCache[cacheKey] = transcript
+                            fileTranscriptionCache[cacheKey] = parsed
                         }
                     }
-                    transcript
-                } finally {
-                    // Clean up preprocessed temp file
-                    if (fileToSend != file && fileToSend.exists()) {
-                        fileToSend.delete()
-                    }
+                    parsed
+                }
+            } finally {
+                // Clean up preprocessed temp file ONLY after all retries complete.
+                if (fileToSend != file && fileToSend.exists()) {
+                    fileToSend.delete()
                 }
             }
         }
@@ -190,142 +267,167 @@ class DeepgramRepository {
 
     companion object {
         private const val MAX_PREPROCESS_WAV_BYTES = 100L * 1024L * 1024L
+        private const val STREAM_BUFFER_BYTES = 64 * 1024 // 64 KB even-aligned PCM buffer
     }
 
     internal fun preprocessWav(file: File): File? {
+        var preprocessedFile: File? = null
         try {
             val fileLen = file.length()
             if (fileLen < 44L || fileLen > MAX_PREPROCESS_WAV_BYTES) return null
 
-            val bytes = file.readBytes()
-            if (bytes.size < 44) return null
-            if (String(bytes, 0, 4, Charsets.US_ASCII) != "RIFF" ||
-                String(bytes, 8, 4, Charsets.US_ASCII) != "WAVE") {
-                return null
-            }
-
-            // Parse WAV header
-            val channels = java.nio.ByteBuffer.wrap(bytes, 22, 2).order(java.nio.ByteOrder.LITTLE_ENDIAN).short.toInt()
-            val sampleRate = java.nio.ByteBuffer.wrap(bytes, 24, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int
-            val bitsPerSample = java.nio.ByteBuffer.wrap(bytes, 34, 2).order(java.nio.ByteOrder.LITTLE_ENDIAN).short.toInt()
-
-            if (channels != 1 || sampleRate != 16000 || bitsPerSample != 16) {
-                android.util.Log.d("Deepgram", "Preprocessing skipped: ${sampleRate}Hz ${channels}ch ${bitsPerSample}bit (need 16kHz mono 16-bit)")
-                return null
-            }
-
-            // Find data chunk safely (unsigned chunkSize + bounds clamping)
-            var dataOffset = 12
-            var dataSize = 0
-            var foundData = false
-            while (dataOffset <= bytes.size - 8) {
-                val chunkId = String(bytes, dataOffset, 4, Charsets.US_ASCII)
-                val chunkSize = java.nio.ByteBuffer.wrap(bytes, dataOffset + 4, 4)
-                    .order(java.nio.ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
-                if (chunkId == "data") {
-                    dataOffset += 8
-                    val remaining = (bytes.size - dataOffset).coerceAtLeast(0).toLong()
-                    dataSize = minOf(chunkSize, remaining).toInt()
-                    foundData = true
-                    break
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                val riff = ByteArray(12)
+                raf.readFully(riff)
+                if (String(riff, 0, 4, Charsets.US_ASCII) != "RIFF" ||
+                    String(riff, 8, 4, Charsets.US_ASCII) != "WAVE") {
+                    return null
                 }
-                val nextOffset = dataOffset.toLong() + 8L + chunkSize
-                if (nextOffset > bytes.size.toLong()) break
-                dataOffset = nextOffset.toInt()
-            }
-            if (!foundData || dataSize <= 1 || dataOffset + dataSize > bytes.size) return null
 
-            // Read PCM samples
-            val numSamples = dataSize / 2
-            val samples = ShortArray(numSamples)
-            java.nio.ByteBuffer.wrap(bytes, dataOffset, numSamples * 2)
-                .order(java.nio.ByteOrder.LITTLE_ENDIAN)
-                .asShortBuffer().get(samples)
-
-            // 1. Normalize amplitude to -1 dBFS
-            var maxAmp = 0
-            for (s in samples) {
-                val abs = kotlin.math.abs(s.toInt())
-                if (abs > maxAmp) maxAmp = abs
-            }
-            val targetLevel = (32767 * 0.89).toInt() // -1 dBFS
-            val normalized = if (maxAmp > 0 && maxAmp < targetLevel) {
-                val scale = targetLevel.toFloat() / maxAmp
-                ShortArray(samples.size) { i ->
-                    (samples[i].toFloat() * scale).toInt().coerceIn(-32768, 32767).toShort()
+                var channels = 0
+                var sampleRate = 0
+                var bitsPerSample = 0
+                var dataOffset = -1L
+                var dataSize = 0L
+                var offset = 12L
+                val chunkHeader = ByteArray(8)
+                while (offset <= fileLen - 8L) {
+                    raf.seek(offset)
+                    raf.readFully(chunkHeader)
+                    val chunkId = String(chunkHeader, 0, 4, Charsets.US_ASCII)
+                    val chunkSize = java.nio.ByteBuffer.wrap(chunkHeader, 4, 4)
+                        .order(java.nio.ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
+                    if (chunkId == "fmt " && chunkSize >= 16L) {
+                        val fmt = ByteArray(16)
+                        raf.readFully(fmt)
+                        val fmtBuf = java.nio.ByteBuffer.wrap(fmt).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                        channels = fmtBuf.getShort(2).toInt()
+                        sampleRate = fmtBuf.getInt(4)
+                        bitsPerSample = fmtBuf.getShort(14).toInt()
+                    } else if (chunkId == "data") {
+                        dataOffset = offset + 8L
+                        val remaining = (fileLen - dataOffset).coerceAtLeast(0L)
+                        dataSize = (minOf(chunkSize, remaining) / 2L) * 2L
+                        break
+                    }
+                    val nextOffset = offset + 8L + chunkSize
+                    if (nextOffset <= offset || nextOffset > fileLen) break
+                    offset = nextOffset
                 }
-            } else {
-                samples
-            }
 
-            // 2. Trim silence from start and end (VAD)
-            val silenceThreshold: Short = 500 // ~35 dB below full scale
-            val minSpeechSamples = (0.05f * sampleRate).toInt() // 50ms minimum speech
-
-            var startIdx = 0
-            for (i in normalized.indices) {
-                if (kotlin.math.abs(normalized[i].toInt()) > silenceThreshold) {
-                    startIdx = (i - minSpeechSamples).coerceAtLeast(0)
-                    break
+                if (channels != 1 || sampleRate != 16000 || bitsPerSample != 16) {
+                    android.util.Log.d("Deepgram", "Preprocessing skipped: ${sampleRate}Hz ${channels}ch ${bitsPerSample}bit (need 16kHz mono 16-bit)")
+                    return null
                 }
-                if (i == normalized.lastIndex) {
-                    // All silence
+                if (dataOffset < 0L || dataSize <= 0L) return null
+
+                val totalSamples = dataSize / 2L
+                val buf = ByteArray(STREAM_BUFFER_BYTES)
+
+                // Pass 1: find peak amplitude with ~64 KB heap.
+                var maxAmp = 0
+                var remainingBytes = dataSize
+                raf.seek(dataOffset)
+                while (remainingBytes > 0L) {
+                    val toRead = minOf(buf.size.toLong(), remainingBytes).toInt()
+                    val read = raf.read(buf, 0, toRead)
+                    if (read <= 1) break
+                    val evenRead = (read / 2) * 2
+                    val sb = java.nio.ByteBuffer.wrap(buf, 0, evenRead).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                    for (i in 0 until evenRead step 2) {
+                        val s = sb.getShort(i).toInt()
+                        val abs = kotlin.math.abs(s)
+                        if (abs > maxAmp) maxAmp = abs
+                    }
+                    remainingBytes -= evenRead
+                }
+
+                val targetLevel = (32767 * 0.89).toInt() // -1 dBFS
+                val scale = if (maxAmp > 0 && maxAmp < targetLevel) {
+                    targetLevel.toFloat() / maxAmp
+                } else {
+                    1f
+                }
+
+                // Pass 2: locate first and last speech sample (VAD).
+                val silenceThreshold = 500
+                val minSpeechSamples = (0.05f * sampleRate).toLong()
+                var firstSpeech = -1L
+                var lastSpeech = -1L
+                var sampleCursor = 0L
+                remainingBytes = dataSize
+                raf.seek(dataOffset)
+                while (remainingBytes > 0L) {
+                    val toRead = minOf(buf.size.toLong(), remainingBytes).toInt()
+                    val read = raf.read(buf, 0, toRead)
+                    if (read <= 1) break
+                    val evenRead = (read / 2) * 2
+                    val sb = java.nio.ByteBuffer.wrap(buf, 0, evenRead).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                    val count = evenRead / 2
+                    for (i in 0 until count) {
+                        val scaled = (sb.getShort(i * 2).toFloat() * scale).toInt().coerceIn(-32768, 32767)
+                        if (kotlin.math.abs(scaled) > silenceThreshold) {
+                            val idx = sampleCursor + i
+                            if (firstSpeech < 0L) firstSpeech = idx
+                            lastSpeech = idx
+                        }
+                    }
+                    sampleCursor += count
+                    remainingBytes -= evenRead
+                }
+
+                if (firstSpeech < 0L) {
                     android.util.Log.d("Deepgram", "Audio is all silence, skipping preprocess")
                     return null
                 }
-            }
 
-            var endIdx = normalized.size
-            for (i in normalized.indices.reversed()) {
-                if (kotlin.math.abs(normalized[i].toInt()) > silenceThreshold) {
-                    endIdx = (i + minSpeechSamples).coerceAtMost(normalized.size)
-                    break
+                val startSample = (firstSpeech - minSpeechSamples).coerceAtLeast(0L)
+                val endSample = (lastSpeech + 1L + minSpeechSamples).coerceAtMost(totalSamples)
+                if (startSample == 0L && endSample == totalSamples) {
+                    android.util.Log.d("Deepgram", "No trimming needed")
+                    return null
                 }
+
+                val trimmedSamples = endSample - startSample
+                if (trimmedSamples <= 0L) return null
+                val outDataBytes = trimmedSamples * 2L
+                val outFile = File(file.parent, "preprocessed_${file.name}")
+                preprocessedFile = outFile
+
+                // Pass 3: stream normalized & trimmed PCM to output WAV.
+                java.io.FileOutputStream(outFile).use { fos ->
+                    fos.write(AudioRecorderHelper.buildWavHeaderBytes(sampleRate, outDataBytes))
+                    val outBuf = ByteArray(STREAM_BUFFER_BYTES)
+                    var bytesLeft = outDataBytes
+                    raf.seek(dataOffset + startSample * 2L)
+                    while (bytesLeft > 0L) {
+                        val toRead = minOf(buf.size.toLong(), bytesLeft).toInt()
+                        val read = raf.read(buf, 0, toRead)
+                        if (read <= 1) break
+                        val evenRead = (read / 2) * 2
+                        if (scale == 1f) {
+                            fos.write(buf, 0, evenRead)
+                        } else {
+                            val inBb = java.nio.ByteBuffer.wrap(buf, 0, evenRead).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                            val outBb = java.nio.ByteBuffer.wrap(outBuf, 0, evenRead).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                            val count = evenRead / 2
+                            for (i in 0 until count) {
+                                val v = (inBb.getShort(i * 2).toFloat() * scale).toInt().coerceIn(-32768, 32767).toShort()
+                                outBb.putShort(i * 2, v)
+                            }
+                            fos.write(outBuf, 0, evenRead)
+                        }
+                        bytesLeft -= evenRead
+                    }
+                }
+                android.util.Log.i(
+                    "Deepgram",
+                    "Preprocessed (streaming): trimmed $startSample samples from start, ${totalSamples - endSample} from end, normalized $maxAmp/$targetLevel"
+                )
+                return outFile
             }
-
-            if (startIdx == 0 && endIdx == normalized.size) {
-                android.util.Log.d("Deepgram", "No trimming needed")
-                return null // No changes needed
-            }
-
-            val trimmed = normalized.copyOfRange(startIdx, endIdx)
-            android.util.Log.i("Deepgram", "Preprocessed: trimmed ${startIdx} samples from start, ${normalized.size - endIdx} from end, normalized ${maxAmp}/${targetLevel}")
-
-            // Write preprocessed WAV
-            val preprocessedFile = File(file.parent, "preprocessed_${file.name}")
-            val header = ByteArray(44)
-            // RIFF header
-            header[0] = 'R'.code.toByte(); header[1] = 'I'.code.toByte()
-            header[2] = 'F'.code.toByte(); header[3] = 'F'.code.toByte()
-            val dataSizeBytes = trimmed.size * 2
-            val fileSize = 36 + dataSizeBytes
-            java.nio.ByteBuffer.wrap(header, 4, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(fileSize)
-            header[8] = 'W'.code.toByte(); header[9] = 'A'.code.toByte()
-            header[10] = 'V'.code.toByte(); header[11] = 'E'.code.toByte()
-            // fmt chunk
-            header[12] = 'f'.code.toByte(); header[13] = 'm'.code.toByte()
-            header[14] = 't'.code.toByte(); header[15] = ' '.code.toByte()
-            java.nio.ByteBuffer.wrap(header, 16, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(16)
-            java.nio.ByteBuffer.wrap(header, 20, 2).order(java.nio.ByteOrder.LITTLE_ENDIAN).putShort(1) // PCM
-            java.nio.ByteBuffer.wrap(header, 22, 2).order(java.nio.ByteOrder.LITTLE_ENDIAN).putShort(1) // mono
-            java.nio.ByteBuffer.wrap(header, 24, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(sampleRate)
-            java.nio.ByteBuffer.wrap(header, 28, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(sampleRate * 2) // byte rate
-            java.nio.ByteBuffer.wrap(header, 32, 2).order(java.nio.ByteOrder.LITTLE_ENDIAN).putShort(2) // block align
-            java.nio.ByteBuffer.wrap(header, 34, 2).order(java.nio.ByteOrder.LITTLE_ENDIAN).putShort(16) // bits per sample
-            // data chunk
-            header[36] = 'd'.code.toByte(); header[37] = 'a'.code.toByte()
-            header[38] = 't'.code.toByte(); header[39] = 'a'.code.toByte()
-            java.nio.ByteBuffer.wrap(header, 40, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(dataSizeBytes)
-
-            preprocessedFile.writeBytes(header)
-            java.io.FileOutputStream(preprocessedFile, true).use { fos ->
-                val buffer = java.nio.ByteBuffer.allocate(dataSizeBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-                for (s in trimmed) buffer.putShort(s)
-                fos.write(buffer.array())
-            }
-
-            return preprocessedFile
         } catch (e: Exception) {
+            preprocessedFile?.delete()
             android.util.Log.w("Deepgram", "Audio preprocessing failed: ${e.message}")
             return null
         }
@@ -360,22 +462,7 @@ class DeepgramRepository {
         startAudioDrain()
 
         try {
-            val streamModel = if (language == "multi" || language.isEmpty()) "nova-3" else "nova-2"
-            val httpUrl = "https://api.deepgram.com/v1/listen".toHttpUrl().newBuilder()
-                .addQueryParameter("model", streamModel)
-                .addQueryParameter("language", language)
-                .addQueryParameter("encoding", "linear16")
-                .addQueryParameter("sample_rate", "16000")
-                .addQueryParameter("channels", "1")
-                .addQueryParameter("interim_results", "true")
-                .addQueryParameter("endpointing", "300")
-                .addQueryParameter("utterance_end_ms", "1000")
-            
-            // nova-3 uses "keyterm", nova-2 uses "keywords"
-            val keywordParam = if (streamModel == "nova-3") "keyterm" else "keywords"
-            slangKeywords.forEach { kw -> httpUrl.addQueryParameter(keywordParam, kw) }
-            
-            val wssUrl = httpUrl.build().toString().replace("https://", "wss://")
+            val wssUrl = buildListenUrl(language, streaming = true).toString().replace("https://", "wss://")
 
             val request = Request.Builder()
                 .url(wssUrl)
@@ -535,7 +622,17 @@ class DeepgramRepository {
 data class DeepgramResult(val text: String, val isFinal: Boolean)
 
 data class DeepgramResponse(val results: DeepgramResults)
-data class DeepgramResults(val channels: List<DeepgramChannel>)
+data class DeepgramResults(
+    val channels: List<DeepgramChannel> = emptyList(),
+    val utterances: List<DeepgramUtterance>? = null
+)
+data class DeepgramUtterance(
+    val start: Double = 0.0,
+    val end: Double = 0.0,
+    val confidence: Float? = null,
+    val speaker: Int? = null,
+    val transcript: String = ""
+)
 data class DeepgramChannel(val alternatives: List<DeepgramAlternative>)
 data class DeepgramAlternative(
     val transcript: String,

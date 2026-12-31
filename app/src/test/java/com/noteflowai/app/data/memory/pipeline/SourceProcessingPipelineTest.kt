@@ -46,7 +46,6 @@ class SourceProcessingPipelineTest {
     private lateinit var sourceSegmentRepository: SourceSegmentRepository
     private lateinit var extractionService: MemoryExtractionService
     private lateinit var segmentEmbeddingService: SegmentEmbeddingService
-    private lateinit var segmentIndexService: SegmentIndexService
     private lateinit var relationDetectionService: RelationDetectionService
     private lateinit var settingsManager: SettingsManager
     private lateinit var connectivityChecker: ConnectivityChecker
@@ -70,7 +69,6 @@ class SourceProcessingPipelineTest {
         sourceSegmentRepository = mockk()
         extractionService = mockk()
         segmentEmbeddingService = mockk()
-        segmentIndexService = mockk()
         relationDetectionService = mockk()
         settingsManager = mockk()
         connectivityChecker = mockk()
@@ -85,7 +83,6 @@ class SourceProcessingPipelineTest {
             sourceSegmentRepository,
             extractionService,
             segmentEmbeddingService,
-            segmentIndexService,
             relationDetectionService,
             settingsManager,
             connectivityChecker
@@ -102,7 +99,6 @@ class SourceProcessingPipelineTest {
         coEvery { sourceSegmentRepository.getBySourceId(sourceId) } returns listOf(segment())
         coEvery { extractionService.extract(any()) } returns ExtractionResult(entitiesCreated = 1, decisionsCreated = 1, commitmentsCreated = 1, otherMemoryCreated = 1, errors = emptyList())
         coEvery { segmentEmbeddingService.embedSource(sourceId) } returns true
-        coEvery { segmentIndexService.indexSource(sourceId) } returns true
         coEvery { relationDetectionService.detectForSource(sourceId) } returns 3
     }
 
@@ -121,7 +117,6 @@ class SourceProcessingPipelineTest {
         assertEquals(5, final.attempts)
         coVerify(exactly = 1) { extractionService.extract(any()) }
         coVerify(exactly = 1) { segmentEmbeddingService.embedSource(sourceId) }
-        coVerify(exactly = 1) { segmentIndexService.indexSource(sourceId) }
         coVerify(exactly = 1) { relationDetectionService.detectForSource(sourceId) }
     }
 
@@ -142,7 +137,6 @@ class SourceProcessingPipelineTest {
 
         assertEquals(1, captured.size)
         coVerify(exactly = 0) { extractionService.extract(any()) }
-        coVerify(exactly = 0) { segmentIndexService.indexSource(any()) }
     }
 
     @Test
@@ -176,7 +170,6 @@ class SourceProcessingPipelineTest {
         assertEquals(ProcessingStage.EXTRACTING_ENTITIES, final.currentStage)
         assertEquals("LLM error", final.error)
         coVerify(exactly = 0) { segmentEmbeddingService.embedSource(any()) }
-        coVerify(exactly = 0) { segmentIndexService.indexSource(any()) }
         coVerify(exactly = 0) { relationDetectionService.detectForSource(any()) }
     }
 
@@ -199,7 +192,6 @@ class SourceProcessingPipelineTest {
         every { settingsManager.enableMemoryExtraction } returns flowOf(false)
         coEvery { sourceSegmentRepository.getBySourceId(sourceId) } returns listOf(segment())
         coEvery { segmentEmbeddingService.embedSource(sourceId) } returns true
-        coEvery { segmentIndexService.indexSource(sourceId) } returns true
 
         pipeline.processSource(sourceId, sourceType)
 
@@ -207,7 +199,6 @@ class SourceProcessingPipelineTest {
         assertEquals(ProcessingState.COMPLETED, final.status)
         coVerify(exactly = 0) { extractionService.extract(any()) }
         coVerify(exactly = 0) { relationDetectionService.detectForSource(any()) }
-        coVerify(exactly = 1) { segmentIndexService.indexSource(sourceId) }
         // Disabled stages park as SKIPPED (resumable), never COMPLETED, and
         // must not stamp completedAt.
         val skippedExtraction = captured.firstOrNull {
@@ -230,7 +221,6 @@ class SourceProcessingPipelineTest {
         val final = captured.last()
         assertEquals(ProcessingState.COMPLETED, final.status)
         coVerify(exactly = 0) { segmentEmbeddingService.embedSource(any()) }
-        coVerify(exactly = 0) { segmentIndexService.indexSource(any()) }
         coVerify(exactly = 1) { extractionService.extract(any()) }
     }
 
@@ -249,7 +239,6 @@ class SourceProcessingPipelineTest {
         coEvery { sourceSegmentRepository.getBySourceId(sourceId) } returns listOf(segment())
         coEvery { extractionService.extract(any()) } returns ExtractionResult(entitiesCreated = 1, decisionsCreated = 0, commitmentsCreated = 0, otherMemoryCreated = 0, errors = emptyList())
         coEvery { segmentEmbeddingService.embedSource(sourceId) } returns true
-        coEvery { segmentIndexService.indexSource(sourceId) } returns true
         coEvery { relationDetectionService.detectForSource(sourceId) } returns 0
 
         pipeline.processSource(sourceId, sourceType)
@@ -257,7 +246,6 @@ class SourceProcessingPipelineTest {
         val final = captured.last()
         assertEquals(ProcessingState.COMPLETED, final.status)
         coVerify(exactly = 0) { extractionService.extract(any()) }
-        coVerify(exactly = 1) { segmentIndexService.indexSource(sourceId) }
         // EXTRACTING_TIMELINE precedes PREPARING_SEARCH in the granular order, so resuming from
         // PREPARING_SEARCH does not re-run relation detection (an earlier stage).
         coVerify(exactly = 0) { relationDetectionService.detectForSource(sourceId) }
@@ -287,7 +275,6 @@ class SourceProcessingPipelineTest {
         coEvery { sourceSegmentRepository.getBySourceId(otherId) } returns listOf(segment("seg_2"))
         coEvery { extractionService.extract(any()) } returns ExtractionResult(entitiesCreated = 1, decisionsCreated = 0, commitmentsCreated = 0, otherMemoryCreated = 0, errors = emptyList())
         coEvery { segmentEmbeddingService.embedSource(any()) } returns true
-        coEvery { segmentIndexService.indexSource(any()) } returns true
         coEvery { relationDetectionService.detectForSource(any()) } returns 0
 
         pipeline.recoverPending()
@@ -307,7 +294,6 @@ class SourceProcessingPipelineTest {
             ExtractionResult(entitiesCreated = 1, decisionsCreated = 0, commitmentsCreated = 0, otherMemoryCreated = 0, errors = emptyList())
         }
         coEvery { segmentEmbeddingService.embedSource(sourceId) } returns true
-        coEvery { segmentIndexService.indexSource(sourceId) } returns true
         coEvery { relationDetectionService.detectForSource(sourceId) } returns 0
 
         val first = launch { pipeline.processSource(sourceId, sourceType) }
@@ -335,7 +321,6 @@ class SourceProcessingPipelineTest {
         )
         coEvery { sourceSegmentRepository.getBySourceId(sourceId) } returns listOf(segment())
         coEvery { segmentEmbeddingService.embedSource(sourceId) } returns true
-        coEvery { segmentIndexService.indexSource(sourceId) } returns true
         coEvery { relationDetectionService.detectForSource(sourceId) } returns 0
 
         pipeline.retryStage(sourceId, ProcessingStage.BUILDING_SEMANTIC_INDEX)
@@ -344,7 +329,6 @@ class SourceProcessingPipelineTest {
         assertEquals(ProcessingState.COMPLETED, final.status)
         coVerify(exactly = 0) { extractionService.extract(any()) }
         coVerify(exactly = 1) { segmentEmbeddingService.embedSource(sourceId) }
-        coVerify(exactly = 1) { segmentIndexService.indexSource(sourceId) }
     }
 
     @Test
@@ -360,7 +344,6 @@ class SourceProcessingPipelineTest {
         assertEquals("No network connectivity", final.error)
         coVerify(exactly = 0) { extractionService.extract(any()) }
         coVerify(exactly = 0) { segmentEmbeddingService.embedSource(any()) }
-        coVerify(exactly = 0) { segmentIndexService.indexSource(any()) }
         coVerify(exactly = 0) { relationDetectionService.detectForSource(any()) }
     }
 
@@ -384,7 +367,6 @@ class SourceProcessingPipelineTest {
         assertEquals(ProcessingStage.EXTRACTING_ENTITIES, final.currentStage)
         assertEquals("Max attempts reached", final.error)
         coVerify(exactly = 0) { extractionService.extract(any()) }
-        coVerify(exactly = 0) { segmentIndexService.indexSource(any()) }
     }
 
     @Test
@@ -427,7 +409,6 @@ class SourceProcessingPipelineTest {
         coEvery { sourceSegmentRepository.getBySourceId(sourceId) } returns listOf(segment())
         coEvery { extractionService.extract(any()) } returns ExtractionResult(entitiesCreated = 1, decisionsCreated = 0, commitmentsCreated = 0, otherMemoryCreated = 0, errors = emptyList())
         coEvery { segmentEmbeddingService.embedSource(sourceId) } returns true
-        coEvery { segmentIndexService.indexSource(sourceId) } returns true
         coEvery { relationDetectionService.detectForSource(sourceId) } returns 0
 
         pipeline.recoverPending()

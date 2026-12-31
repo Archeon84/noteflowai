@@ -85,12 +85,10 @@ object GroundingSupport {
         return QuoteRange(index, (index + firstToken.length).coerceAtMost(text.length))
     }
 
-    /** Content tokenizer: lowercase, strip non-alnum, keep words longer than 3 chars. */
+    /** Content tokenizer: Unicode/CJK-safe (Latin > 3 chars + CJK unigrams/bigrams). */
     fun contentTokens(text: String): Set<String> =
-        text.lowercase()
-            .replace(NON_ALNUM, "")
-            .split(WHITESPACE)
-            .filter { it.length > 3 }
+        com.noteflowai.app.data.search.UnicodeTokenizer
+            .tokenizeUnicodeAndCjk(text, minLatinLen = 4, filterStopWords = false)
             .toSet()
 
     /**

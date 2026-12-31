@@ -44,7 +44,33 @@ class DailyDigestReceiver : BroadcastReceiver() {
                     conceptGraph.loadFromDisk(context)
 
                     val manager = DailyDigestManager(temporalIndex, conceptGraph, searchIndex)
-                    val digest = manager.generateDigest()
+                    val overdueItems = mutableListOf<com.noteflowai.app.data.digest.DailyDigest.DigestCommitmentItem>()
+                    val dueTodayItems = mutableListOf<com.noteflowai.app.data.digest.DailyDigest.DigestCommitmentItem>()
+                    var openConflictsCount = 0
+                    try {
+                        val commitRepo = com.noteflowai.app.data.memory.repository.CommitmentRepository(context)
+                        val db = com.noteflowai.app.data.memory.db.MemoryDatabase.getInstance(context)
+                        val endOfDayMs = java.util.Calendar.getInstance().apply {
+                            set(java.util.Calendar.HOUR_OF_DAY, 23)
+                            set(java.util.Calendar.MINUTE, 59)
+                            set(java.util.Calendar.SECOND, 59)
+                        }.timeInMillis
+                        val remainingMs = (endOfDayMs - System.currentTimeMillis()).coerceAtLeast(0L)
+                        commitRepo.getOverdue().take(10).forEach {
+                            overdueItems.add(com.noteflowai.app.data.digest.DailyDigest.DigestCommitmentItem(it.id, it.action, it.ownerText, it.dueAt))
+                        }
+                        commitRepo.getDueSoon(remainingMs).take(10).forEach {
+                            dueTodayItems.add(com.noteflowai.app.data.digest.DailyDigest.DigestCommitmentItem(it.id, it.action, it.ownerText, it.dueAt))
+                        }
+                        openConflictsCount = db.conflictDao().pendingCount()
+                    } catch (_: Exception) {
+                    } catch (_: UnsatisfiedLinkError) {
+                    }
+                    val digest = manager.generateDigest(
+                        overdueCommitments = overdueItems,
+                        dueTodayCommitments = dueTodayItems,
+                        openConflictsCount = openConflictsCount
+                    )
 
                     // Save to disk
                     DigestStorage.save(context, digest)

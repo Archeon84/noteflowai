@@ -14,6 +14,7 @@ import com.noteflowai.app.data.memory.dao.MemoryReviewItemDao
 import com.noteflowai.app.data.memory.dao.ProcessingStatusDao
 import com.noteflowai.app.data.memory.dao.SourceSegmentDao
 import com.noteflowai.app.data.memory.dao.TimelineEntryDao
+import com.noteflowai.app.data.memory.dao.VectorEmbeddingDao
 
 /**
  * Manual dependency provision for the Personal Memory Layer database.
@@ -62,4 +63,7 @@ object MemoryDatabaseModule {
 
     fun provideTimelineEntryDao(context: Context): TimelineEntryDao =
         getDatabase(context).timelineEntryDao()
+
+    fun provideVectorEmbeddingDao(context: Context): VectorEmbeddingDao =
+        getDatabase(context).vectorEmbeddingDao()
 }

@@ -102,6 +102,42 @@ class MetadataFilterExtractorTest {
     }
 
     @Test
+    fun `relative media playback offsets are not falsely pruned by epoch date range`() = runTest {
+        val candidates = listOf(
+            seg("s_yt", "yt_video_1", sourceType = SourceType.YOUTUBE, startMs = 5_000L, endMs = 15_000L),
+            seg("s_audio", "rec_1", sourceType = SourceType.AUDIO, startMs = 0L, endMs = 60_000L)
+        )
+        val plan = QueryPlan(
+            intent = QueryIntent.GENERAL_RAG, queryText = "q",
+            dateFrom = 1_700_000_000_000L, dateTo = 1_750_000_000_000L
+        )
+
+        val (kept, trace) = extractor.prune(plan, candidates, entities, timeline)
+
+        assertEquals(listOf("s_yt", "s_audio"), kept.map { it.id })
+        assertEquals(0, trace.prunedByDate)
+    }
+
+    @Test
+    fun `note segment with out-of-range timeline entry anchor is pruned by date range`() = runTest {
+        timeline.insert(timelineEntry("s_old_note", "note_old", 1_600_000_000_000L))
+        timeline.insert(timelineEntry("s_in_note", "note_in", 1_700_000_000_000L))
+        val candidates = listOf(
+            seg("s_old_note", "note_old", sourceType = SourceType.NOTE, startMs = null),
+            seg("s_in_note", "note_in", sourceType = SourceType.NOTE, startMs = null)
+        )
+        val plan = QueryPlan(
+            intent = QueryIntent.GENERAL_RAG, queryText = "q",
+            dateFrom = 1_650_000_000_000L, dateTo = 1_750_000_000_000L
+        )
+
+        val (kept, trace) = extractor.prune(plan, candidates, entities, timeline)
+
+        assertEquals(listOf("s_in_note"), kept.map { it.id })
+        assertEquals(1, trace.prunedByDate)
+    }
+
+    @Test
     fun `single rejected entity drops the whole chunk`() = runTest {
         // seg_poisoned has one active mention of Alice plus one rejected Bob mention.
         entities.insert(Entity(id = "e_alice", type = EntityType.PERSON, canonicalName = "Alice", normalizedName = "alice"))

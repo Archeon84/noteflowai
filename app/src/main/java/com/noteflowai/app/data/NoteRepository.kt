@@ -162,13 +162,15 @@ class NoteRepository(private val context: Context) {
         content: String,
         category: String = "All",
         tags: List<String> = emptyList(),
-        pinned: Boolean = false
+        pinned: Boolean = false,
+        overwriteMetadata: Boolean = false
     ) {
         withContext(Dispatchers.IO) {
-            val note = persistNote(fileName, content, category, tags, pinned) ?: return@withContext
+            val note = persistNote(fileName, content, category, tags, pinned, overwriteMetadata) ?: return@withContext
 
-            // Personal Memory Layer: create source segments (non-blocking, behind feature flag)
-            sourceSegmentManager?.onNoteSaved(note)
+            // Personal Memory Layer: create source segments without duplicate in-process trigger;
+            // CaptureJobScheduler below drives the single WorkManager pipeline pass.
+            sourceSegmentManager?.onNoteSaved(note, triggerPipeline = false)
 
             // Phase 1: durable raw capture + WorkManager processing job (non-blocking).
             recordCaptureAndSchedule(note.fileName, note)
@@ -190,8 +192,8 @@ class NoteRepository(private val context: Context) {
         withContext(Dispatchers.IO) {
             val note = persistNote(fileName, content, category) ?: return@withContext
 
-            // Personal Memory Layer: GENERATED_NOTE segments + pipeline trigger (non-blocking).
-            sourceSegmentManager?.onGeneratedNoteSaved(note, originatingSourceIds, generationModel)
+            // Personal Memory Layer: GENERATED_NOTE segments; CaptureJobScheduler runs the single pass.
+            sourceSegmentManager?.onGeneratedNoteSaved(note, originatingSourceIds, generationModel, triggerPipeline = false)
 
             // Phase 1 extension: durable raw capture + WorkManager processing job.
             recordCaptureAndSchedule(note.fileName, note, SourceType.GENERATED_NOTE)
@@ -204,7 +206,8 @@ class NoteRepository(private val context: Context) {
         content: String,
         category: String,
         tags: List<String> = emptyList(),
-        pinned: Boolean = false
+        pinned: Boolean = false,
+        overwriteMetadata: Boolean = false
     ): NoteFile? {
         val safeName = sanitizeFileName(fileName)
         val jsonName = toJsonNoteFileName(safeName)
@@ -233,14 +236,16 @@ class NoteRepository(private val context: Context) {
                     if (existingNote.createdAt.isNotBlank()) {
                         existingCreatedAt = existingNote.createdAt
                     }
-                    if (tags.isEmpty() && existingNote.tags.isNotEmpty()) {
-                        effectiveTags = existingNote.tags
-                    }
-                    if (!pinned && existingNote.pinned) {
-                        effectivePinned = existingNote.pinned
-                    }
-                    if (category == "All" && existingNote.category.isNotBlank() && existingNote.category != "All") {
-                        effectiveCategory = existingNote.category
+                    if (!overwriteMetadata) {
+                        if (tags.isEmpty() && existingNote.tags.isNotEmpty()) {
+                            effectiveTags = existingNote.tags
+                        }
+                        if (!pinned && existingNote.pinned) {
+                            effectivePinned = existingNote.pinned
+                        }
+                        if (category == "All" && existingNote.category.isNotBlank() && existingNote.category != "All") {
+                            effectiveCategory = existingNote.category
+                        }
                     }
                 }
             } catch (_: Exception) {}
@@ -299,8 +304,10 @@ class NoteRepository(private val context: Context) {
                     rawText = note.content
                 )
                 scheduler.enqueue(context, fileName, sourceType)
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 // Capture recording is best-effort; a failure must not block saving the note.
+            } catch (_: UnsatisfiedLinkError) {
+                // Native SQLCipher library is unavailable in JVM unit tests.
             }
         }
     }
@@ -374,31 +381,48 @@ class NoteRepository(private val context: Context) {
         }
     }
 
-    suspend fun renameNote(oldName: String, newName: String) {
-        withContext(Dispatchers.IO) {
-            val safeOldName = sanitizeFileName(oldName)
-            val oldFile = File(notesDir, safeOldName)
-            val cleanNewName = if (newName.endsWith(".json")) sanitizeFileName(newName) else "${sanitizeFileName(newName)}.json"
-            val newFile = File(notesDir, cleanNewName)
-            if (!isWithinDirectory(oldFile, notesDir) || !isWithinDirectory(newFile, notesDir)) return@withContext
+    suspend fun renameNote(oldName: String, newName: String): Boolean = withContext(Dispatchers.IO) {
+        val safeOldName = sanitizeFileName(oldName)
+        val trimmedNew = newName.trim()
+        if (trimmedNew.isBlank()) return@withContext false
+        val oldFile = File(notesDir, safeOldName)
+        val cleanNewName = if (trimmedNew.endsWith(".json")) sanitizeFileName(trimmedNew) else "${sanitizeFileName(trimmedNew)}.json"
+        if (cleanNewName == safeOldName) return@withContext true
+        val newFile = File(notesDir, cleanNewName)
+        if (!isWithinDirectory(oldFile, notesDir) || !isWithinDirectory(newFile, notesDir)) return@withContext false
 
-            if (oldFile.exists() && !newFile.exists()) {
-                if (oldFile.extension == "json") {
-                    val note = gson.fromJson(com.noteflowai.app.security.EncryptedFileStore.readText(oldFile), NoteFile::class.java).sanitized()
-                    val updated = note.copy(fileName = cleanNewName)
-                    com.noteflowai.app.security.EncryptedFileStore.writeText(newFile, gson.toJson(updated))
-                    oldFile.delete()
-                    // Update in-memory list: remove old, add updated
-                    removeNoteFromList(safeOldName)
-                    addNoteToList(updated)
-                    notifyWidgetSafely()
-                } else {
-                    oldFile.renameTo(newFile)
-                    refreshNotesList() // Fallback for .txt files
-                    notifyWidgetSafely()
+        if (!oldFile.exists() || newFile.exists()) return@withContext false
+
+        val renamed = if (oldFile.extension == "json") {
+            val note = gson.fromJson(com.noteflowai.app.security.EncryptedFileStore.readText(oldFile), NoteFile::class.java).sanitized()
+            val updated = note.copy(fileName = cleanNewName)
+            com.noteflowai.app.security.EncryptedFileStore.writeText(newFile, gson.toJson(updated))
+            oldFile.delete()
+            removeNoteFromList(safeOldName)
+            addNoteToList(updated)
+            notifyWidgetSafely()
+            true
+        } else {
+            val ok = oldFile.renameTo(newFile)
+            if (ok) {
+                refreshNotesList()
+                notifyWidgetSafely()
+            }
+            ok
+        }
+
+        if (renamed) {
+            CaptureJobScheduler.cancel(context, safeOldName)
+            scope.launch {
+                runCatching {
+                    com.noteflowai.app.data.memory.repository.MemoryRepository(context)
+                        .renameSourceTx(safeOldName, cleanNewName)
+                    com.noteflowai.app.data.memory.pipeline.SegmentEmbeddingService
+                        .getInstance(context).renameSource(safeOldName, cleanNewName)
                 }
             }
         }
+        renamed
     }
 
     suspend fun togglePin(fileName: String) {

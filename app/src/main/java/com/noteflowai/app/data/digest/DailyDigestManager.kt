@@ -17,16 +17,21 @@ class DailyDigestManager(
     private val searchIndex: NoteSearchIndex
 ) {
 
-    suspend fun generateDigest(): DailyDigest = withContext(Dispatchers.IO) {
+    suspend fun generateDigest(
+        overdueCommitments: List<DailyDigest.DigestCommitmentItem> = emptyList(),
+        dueTodayCommitments: List<DailyDigest.DigestCommitmentItem> = emptyList(),
+        openConflictsCount: Int = 0
+    ): DailyDigest = withContext(Dispatchers.IO) {
         val recentConcepts = temporalIndex.getRecentConcepts(noteCount = 10)
         val predictor = RecallPredictor(temporalIndex, conceptGraph)
         val recallSuggestions = predictor.findRecallSuggestions()
 
-        // Recent activity: top concepts from recent notes
+        // Recent activity: top concepts from recent notes (map to real note filename when available)
         val recentActivity = recentConcepts.map { (concept, count) ->
             val evolution = temporalIndex.getEvolution(concept)
+            val resolvedNote = evolution?.appearances?.lastOrNull()?.noteFileName
             DailyDigest.RecentItem(
-                noteTitle = concept.replaceFirstChar { it.uppercase() },
+                noteTitle = resolvedNote ?: concept.replaceFirstChar { it.uppercase() },
                 concepts = listOf(concept),
                 summary = evolution?.summary ?: "Appeared in $count notes"
             )
@@ -77,7 +82,10 @@ class DailyDigestManager(
             recentActivity = recentActivity,
             openQuestions = openQuestions,
             staleConcepts = staleConcepts,
-            hiddenConnections = hiddenConnections.distinctBy { "${it.conceptA}-${it.conceptB}" }
+            hiddenConnections = hiddenConnections.distinctBy { "${it.conceptA}-${it.conceptB}" },
+            overdueCommitments = overdueCommitments,
+            dueTodayCommitments = dueTodayCommitments,
+            openConflictsCount = openConflictsCount
         )
     }
 }

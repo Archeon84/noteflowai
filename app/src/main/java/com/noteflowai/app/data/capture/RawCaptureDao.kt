@@ -36,6 +36,9 @@ interface RawCaptureDao {
     )
     suspend fun updateStatus(sourceId: String, status: CaptureStatus, updatedAt: Long = System.currentTimeMillis())
 
+    @Query("UPDATE raw_captures SET sourceId = :newSourceId WHERE sourceId = :oldSourceId")
+    suspend fun renameSource(oldSourceId: String, newSourceId: String)
+
     @Query("DELETE FROM raw_captures WHERE sourceId = :sourceId")
     suspend fun deleteBySourceId(sourceId: String)
 

@@ -37,11 +37,8 @@ object SourceDeletionHook {
             try {
                 val repository = MemoryRepository(MemoryDatabaseModule.getDatabase(context))
                 repository.deleteDerivedDataForSource(sourceId)
-                // Phase 1 integrity: the JSON index files are NOT part of the
-                // Room transaction — without this, deleted sources keep serving
-                // BM25 + vector hits (ghost segments) until a manual rebuild.
-                com.noteflowai.app.data.memory.pipeline.SegmentIndexService
-                    .getInstance(context).removeSource(sourceId)
+                // Remove legacy plaintext segment BM25 file if present on older installs.
+                java.io.File(context.filesDir, "search_index/segment_bm25.json").delete()
                 com.noteflowai.app.data.memory.pipeline.SegmentEmbeddingService
                     .getInstance(context).pruneForSource(sourceId, emptySet())
                 Log.i(TAG, "Deleted derived data for source: $sourceId")

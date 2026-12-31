@@ -107,6 +107,9 @@ interface SourceSegmentDao {
     """)
     suspend fun searchAll(query: String, limit: Int = 50): List<SourceSegment>
 
+    @Query("UPDATE source_segments SET sourceId = :newSourceId WHERE sourceId = :oldSourceId")
+    suspend fun renameSource(oldSourceId: String, newSourceId: String)
+
     // -- Delete --
 
     @Query("DELETE FROM source_segments WHERE id = :id")

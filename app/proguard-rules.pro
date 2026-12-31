@@ -37,6 +37,7 @@
 -keep class com.noteflowai.app.data.document.ExtractResult { *; }
 -keep class com.noteflowai.app.data.settings.AiPreset { *; }
 -keep class com.noteflowai.app.data.capture.RawCapture { *; }
+-keep class com.noteflowai.app.data.mcp.** { *; }
 -keep class com.noteflowai.app.security.** { *; }
 
 # JNI & Native methods

@@ -24,12 +24,38 @@ class RecallReminderReceiver : BroadcastReceiver() {
 
     companion object {
         const val ACTION_SHOW_REMINDER = "com.noteflowai.app.SHOW_RECALL_REMINDER"
+        const val EXTRA_COMMITMENT_ID = "extra_commitment_id"
+        const val EXTRA_COMMITMENT_ACTION = "extra_commitment_action"
         const val CHANNEL_ID = NotificationHelper.CHANNEL_RECALL
         const val NOTIFICATION_ID = NotificationHelper.NOTIFICATION_ID_RECALL
     }
 
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent?.action != ACTION_SHOW_REMINDER) return
+
+        val commitmentAction = intent.getStringExtra(EXTRA_COMMITMENT_ACTION)
+        val commitmentId = intent.getStringExtra(EXTRA_COMMITMENT_ID)
+        if (!commitmentAction.isNullOrBlank()) {
+            if (!NotificationHelper.hasNotificationPermission(context)) return
+            NotificationHelper.createAllNotificationChannels(context)
+            val contentIntent = NotificationHelper.createScreenPendingIntent(
+                context,
+                "COMMITMENT_DASHBOARD",
+                250 + ((commitmentId ?: commitmentAction).hashCode() and 0x3FF)
+            )
+            val notif = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_notification_recall)
+                .setColor(0xFF8B5CF6.toInt())
+                .setContentTitle("Commitment Due")
+                .setContentText(commitmentAction)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setContentIntent(contentIntent)
+                .setAutoCancel(true)
+                .build()
+            val notifId = 20_000 + ((commitmentId ?: commitmentAction).hashCode() and 0x7FFF)
+            (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(notifId, notif)
+            return
+        }
 
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {

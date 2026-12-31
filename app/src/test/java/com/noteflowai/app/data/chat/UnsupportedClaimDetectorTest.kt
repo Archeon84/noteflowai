@@ -84,8 +84,9 @@ class UnsupportedClaimDetectorTest {
 
     private suspend fun validated(
         response: GroundedChatResponse,
-        recCitations: List<ReconciledCitation>
-    ): ValidatedResponse = validator.validate(response, recCitations)
+        recCitations: List<ReconciledCitation>,
+        knownMemoryObjectIds: Set<String> = emptySet()
+    ): ValidatedResponse = validator.validate(response, recCitations, knownMemoryObjectIds)
 
     // ── Unsupported claim detection (Trigger 5) ────────────────────────────
 
@@ -135,7 +136,7 @@ class UnsupportedClaimDetectorTest {
             citations = emptyList(),
             claims = listOf(claim("The supplier was ACME Corp.", citationIds = emptyList(), memoryObjectIds = listOf("mem-1")))
         )
-        val validated = validated(resp, recCitations)
+        val validated = validated(resp, recCitations, knownMemoryObjectIds = setOf("mem-1"))
 
         val hasUnsupported = UnsupportedClaimDetector.hasUnsupportedClaims(validated)
 

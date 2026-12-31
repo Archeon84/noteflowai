@@ -19,6 +19,7 @@ import com.noteflowai.app.ui.theme.AppRadius
 import com.noteflowai.app.ui.theme.AppSpacing
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -30,6 +31,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -65,7 +68,11 @@ import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun RecordScreen(viewModel: MainViewModel, lazyListState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState()) {
+fun RecordScreen(
+    viewModel: MainViewModel,
+    lazyListState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
+    onBack: (() -> Unit)? = null
+) {
     val isRecording by viewModel.isRecording.collectAsStateWithLifecycle()
     val isPaused by viewModel.isPaused.collectAsStateWithLifecycle()
     val recordings by viewModel.filteredRecordings.collectAsStateWithLifecycle()
@@ -77,7 +84,11 @@ fun RecordScreen(viewModel: MainViewModel, lazyListState: androidx.compose.found
     val isRecordingSelectionMode by viewModel.isRecordingSelectionMode.collectAsStateWithLifecycle()
 
     val isTranscribing by viewModel.isTranscribing.collectAsStateWithLifecycle()
+    val transcriptionProgress by viewModel.transcriptionProgress.collectAsStateWithLifecycle()
     val transcribedText by viewModel.transcribedText.collectAsStateWithLifecycle()
+    val transcriptionSegments by viewModel.transcriptionSegments.collectAsStateWithLifecycle()
+    val playbackPositionMs by viewModel.playbackPositionMs.collectAsStateWithLifecycle()
+    val playbackDurationMs by viewModel.playbackDurationMs.collectAsStateWithLifecycle()
     val activeRecording by viewModel.activeTranscriptionRecording.collectAsStateWithLifecycle()
     val isOnlineMode by viewModel.isOnlineMode.collectAsStateWithLifecycle()
     val clipboardManager = @Suppress("DEPRECATION") LocalClipboardManager.current
@@ -137,6 +148,16 @@ fun RecordScreen(viewModel: MainViewModel, lazyListState: androidx.compose.found
     Scaffold(
         topBar = {
             TopAppBar(
+                navigationIcon = {
+                    if (onBack != null) {
+                        IconButton(onClick = onBack) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.chat_desc_back)
+                            )
+                        }
+                    }
+                },
                 title = { 
                     if (isRecordingSelectionMode) {
                         Column {
@@ -528,6 +549,9 @@ fun RecordScreen(viewModel: MainViewModel, lazyListState: androidx.compose.found
                                     isPlaying = playingRecording == rec,
                                     isSelected = selectedRecordingIds.contains(rec.fileName),
                                     playbackSpeed = if (playingRecording == rec) playbackSpeed else 1.0f,
+                                    playbackPositionMs = if (playingRecording == rec) playbackPositionMs else 0L,
+                                    playbackDurationMs = if (playingRecording == rec) playbackDurationMs else 0L,
+                                    onSeek = { posMs -> viewModel.seekPlayback(posMs) },
                                     onPlay = remember(rec.fileName) { { viewModel.playRecording(rec) } },
                                     onStop = remember(rec.fileName) { { viewModel.stopPlayback() } },
                                     onSpeedChange = { viewModel.setPlaybackSpeed(it) },
@@ -537,6 +561,7 @@ fun RecordScreen(viewModel: MainViewModel, lazyListState: androidx.compose.found
                                                 viewModel.toggleRecordingSelection(rec.fileName)
                                             } else {
                                                 selectedRecordingForTranscribe = rec
+                                                viewModel.loadSavedTranscript(rec)
                                                 showTranscribeDialog = true
                                             }
                                         }
@@ -582,7 +607,20 @@ fun RecordScreen(viewModel: MainViewModel, lazyListState: androidx.compose.found
                     
                     if (isTranscribing && activeRecording == selectedRecordingForTranscribe) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                            CircularProgressIndicator(modifier = Modifier.size(32.dp))
+                            if (transcriptionProgress > 0f) {
+                                LinearProgressIndicator(
+                                    progress = { transcriptionProgress.coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = AppSpacing.sm)
+                                )
+                                Text(
+                                    text = "${(transcriptionProgress * 100).toInt()}%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(top = AppSpacing.xs)
+                                )
+                            } else {
+                                CircularProgressIndicator(modifier = Modifier.size(32.dp))
+                            }
                             Text(stringResource(R.string.record_ai_processing), modifier = Modifier.padding(top = AppSpacing.md), style = MaterialTheme.typography.bodyMedium)
                             Spacer(Modifier.height(AppSpacing.lg))
                             Button(onClick = { viewModel.stopTranscription() }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) {
@@ -609,11 +647,88 @@ fun RecordScreen(viewModel: MainViewModel, lazyListState: androidx.compose.found
                                             Icon(Icons.Default.ContentCopy, contentDescription = stringResource(R.string.record_desc_copy), modifier = Modifier.size(16.dp))
                                         }
                                     }
-                                    MarkdownRenderer(
-                                        text = transcribedText,
-                                        textColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
+                                    if (transcriptionSegments.isNotEmpty()) {
+                                        val rec = selectedRecordingForTranscribe!!
+                                        val isThisPlaying = playingRecording?.fileName == rec.fileName
+                                        val distinctSpeakers = remember(transcriptionSegments) {
+                                            transcriptionSegments.mapNotNull { it.speaker?.takeIf(String::isNotBlank) }.distinct()
+                                        }
+                                        val speakerPalette = listOf(
+                                            MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer,
+                                            MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer,
+                                            MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
+                                        )
+                                        if (distinctSpeakers.size > 1) {
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                                shape = RoundedCornerShape(AppRadius.small),
+                                                modifier = Modifier.padding(bottom = AppSpacing.xs)
+                                            ) {
+                                                Text(
+                                                    text = "${distinctSpeakers.size} speakers detected",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                        Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
+                                            transcriptionSegments.forEach { seg ->
+                                                val isActiveSeg = isThisPlaying &&
+                                                    playbackPositionMs >= seg.startMs &&
+                                                    playbackPositionMs < seg.endMs.coerceAtLeast(seg.startMs + 500L)
+                                                val totalSec = seg.startMs / 1000L
+                                                val stamp = "%02d:%02d".format(totalSec / 60L, totalSec % 60L)
+                                                Surface(
+                                                    color = if (isActiveSeg) MaterialTheme.colorScheme.primaryContainer
+                                                    else MaterialTheme.colorScheme.surface,
+                                                    shape = RoundedCornerShape(AppRadius.small),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clickable { viewModel.playRecordingAt(rec, seg.startMs) }
+                                                ) {
+                                                    Column(modifier = Modifier.padding(AppSpacing.xs)) {
+                                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                            Text(
+                                                                text = "[$stamp]",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = MaterialTheme.colorScheme.primary
+                                                            )
+                                                            seg.speaker?.takeIf { it.isNotBlank() }?.let { spk ->
+                                                                val colorIdx = distinctSpeakers.indexOf(spk).coerceAtLeast(0) % speakerPalette.size
+                                                                val (bgColor, fgColor) = speakerPalette[colorIdx]
+                                                                Surface(
+                                                                    color = bgColor,
+                                                                    shape = RoundedCornerShape(4.dp)
+                                                                ) {
+                                                                    Text(
+                                                                        text = spk,
+                                                                        style = MaterialTheme.typography.labelSmall,
+                                                                        fontWeight = FontWeight.SemiBold,
+                                                                        color = fgColor,
+                                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                        Text(
+                                                            text = seg.text,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurface
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        MarkdownRenderer(
+                                            text = transcribedText,
+                                            textColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -625,16 +740,32 @@ fun RecordScreen(viewModel: MainViewModel, lazyListState: androidx.compose.found
             confirmButton = {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     if (transcribedText.isNotEmpty() && activeRecording == selectedRecordingForTranscribe) {
-                        Button(
-                            onClick = {
-                                viewModel.saveTranscriptionAsNote()
-                                showTranscribeDialog = false
-                            },
-                            modifier = Modifier.fillMaxWidth()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)
                         ) {
-                            Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(AppSpacing.sm))
-                            Text(stringResource(R.string.record_save_as_note), style = MaterialTheme.typography.labelLarge)
+                            Button(
+                                onClick = {
+                                    viewModel.saveTranscriptionAsNote()
+                                    showTranscribeDialog = false
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(R.string.record_save_as_note), style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    selectedRecordingForTranscribe?.let { viewModel.generateExecutiveMinutesAsNote(it) }
+                                    showTranscribeDialog = false
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.Summarize, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Minutes", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                            }
                         }
                         Spacer(modifier = Modifier.height(AppSpacing.sm))
                     }
@@ -786,43 +917,53 @@ fun LargeIconButton(
 }
 
 @Composable
-fun WaveformVisualizer(filePath: String, isPlaying: Boolean = false, modifier: Modifier = Modifier) {
+fun WaveformVisualizer(
+    filePath: String,
+    isPlaying: Boolean = false,
+    progressFraction: Float = 0f,
+    onSeekFraction: ((Float) -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
     val samples by produceState(ShortArray(0), filePath) {
         value = withContext(Dispatchers.IO) {
             try {
-                val raf = java.io.RandomAccessFile(filePath, "r")
-                raf.seek(44)
-                val bytes = ByteArray(minOf(raf.length() - 44, 8000L).toInt())
-                raf.readFully(bytes)
-                raf.close()
-                val shorts = ShortArray(bytes.size / 2)
-                java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(shorts)
-                val step = maxOf(1, shorts.size / 60)
-                ShortArray(60) { i -> shorts[minOf(i * step, shorts.size - 1)] }
+                java.io.RandomAccessFile(filePath, "r").use { raf ->
+                    val dataLen = (raf.length() - 44L).coerceAtLeast(0L)
+                    if (dataLen < 2L) return@use ShortArray(0)
+                    val targetSamples = 60
+                    val bytesPerStep = (dataLen / targetSamples).coerceAtLeast(2L)
+                    val sampleBuf = ByteArray(2)
+                    ShortArray(targetSamples) { i ->
+                        val offset = 44L + (i * bytesPerStep).coerceAtMost(dataLen - 2L)
+                        val evenOffset = if (offset % 2L == 1L) offset - 1L else offset
+                        raf.seek(evenOffset)
+                        if (raf.read(sampleBuf) == 2) {
+                            java.nio.ByteBuffer.wrap(sampleBuf).order(java.nio.ByteOrder.LITTLE_ENDIAN).short
+                        } else 0
+                    }
+                }
             } catch (_: Exception) { ShortArray(0) }
         }
     }
     val playedColor = MaterialTheme.colorScheme.primary
     val unplayedColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
-    val infiniteTransition = rememberInfiniteTransition(label = "waveform")
-    val animProgress by if (isPlaying) {
-        infiniteTransition.animateFloat(
-            initialValue = 0f, targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 2000, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ), label = "waveform-progress"
-        )
-    } else {
-        remember { mutableFloatStateOf(1f) }
-    }
+    val effectiveProgress = if (isPlaying) progressFraction.coerceIn(0f, 1f) else 0f
     if (samples.isNotEmpty()) {
-        Canvas(modifier = modifier.fillMaxWidth().height(40.dp)) {
+        val seekModifier = if (onSeekFraction != null) {
+            Modifier.pointerInput(filePath) {
+                detectTapGestures { offset ->
+                    if (size.width > 0) {
+                        onSeekFraction((offset.x / size.width.toFloat()).coerceIn(0f, 1f))
+                    }
+                }
+            }
+        } else Modifier
+        Canvas(modifier = modifier.fillMaxWidth().height(40.dp).then(seekModifier)) {
             val barWidth = size.width / samples.size
             val maxVal = samples.maxOfOrNull { kotlin.math.abs(it.toInt()) }?.toFloat()?.coerceAtLeast(1f) ?: 1f
             samples.forEachIndexed { i, sample ->
                 val normalizedHeight = (kotlin.math.abs(sample.toInt()) / maxVal) * size.height * 0.9f
-                val played = i.toFloat() / samples.size < animProgress
+                val played = i.toFloat() / samples.size < effectiveProgress
                 drawRect(
                     color = if (played) playedColor else unplayedColor,
                     topLeft = Offset(i * barWidth, (size.height - normalizedHeight) / 2),
@@ -840,6 +981,9 @@ fun RecordingItem(
     isPlaying: Boolean,
     isSelected: Boolean = false,
     playbackSpeed: Float = 1.0f,
+    playbackPositionMs: Long = 0L,
+    playbackDurationMs: Long = 0L,
+    onSeek: (Long) -> Unit = {},
     onPlay: () -> Unit,
     onStop: () -> Unit,
     onSpeedChange: (Float) -> Unit = {},
@@ -923,7 +1067,15 @@ fun RecordingItem(
             }
         }
         if (isPlaying) {
-            WaveformVisualizer(filePath = recording.filePath, isPlaying = true, modifier = Modifier.padding(horizontal = 10.dp, vertical = AppSpacing.xs))
+            val totalMs = playbackDurationMs.takeIf { it > 0L } ?: (recording.durationSeconds * 1000L)
+            val progressFrac = if (totalMs > 0L) (playbackPositionMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f) else 0f
+            WaveformVisualizer(
+                filePath = recording.filePath,
+                isPlaying = true,
+                progressFraction = progressFrac,
+                onSeekFraction = { frac -> if (totalMs > 0L) onSeek((frac * totalMs).toLong()) },
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = AppSpacing.xs)
+            )
             Row(
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = AppSpacing.xs),
                 horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs),

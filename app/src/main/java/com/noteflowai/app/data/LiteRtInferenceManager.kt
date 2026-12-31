@@ -3,6 +3,7 @@ package com.noteflowai.app.data
 import android.content.Context
 import android.util.Log
 import com.google.ai.edge.litertlm.Backend
+import com.google.ai.edge.litertlm.BackendType
 import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.Conversation
@@ -11,6 +12,7 @@ import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
 import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.MessageCallback
+import com.google.ai.edge.litertlm.Modality
 import com.google.ai.edge.litertlm.ModelInfo as LiteRtModelInfo
 import com.google.ai.edge.litertlm.RepetitionPenaltyConfig
 import com.google.ai.edge.litertlm.SamplerConfig
@@ -19,6 +21,8 @@ import com.noteflowai.app.data.chat.OfflineRagPromptBuilder
 import com.noteflowai.app.data.llm.AvailableModels
 import com.noteflowai.app.data.llm.DeviceRamTier
 import com.noteflowai.app.data.llm.LlmConfig
+import com.noteflowai.app.data.llm.LocalMediaAttachment
+import com.noteflowai.app.data.llm.LocalMultimodalHelper
 import com.noteflowai.app.data.llm.ModelId
 import com.noteflowai.app.data.llm.ModelInfo
 import com.noteflowai.app.data.settings.SettingsManager
@@ -58,6 +62,15 @@ class LiteRtInferenceManager(private val context: Context) {
         private const val TAG = "LiteRtInference"
         private const val MODEL_DIR = "llm_models"
         private const val MAX_NUM_TOKENS = 4096 // Bounded KV-cache
+
+        @Volatile
+        private var INSTANCE: LiteRtInferenceManager? = null
+
+        fun getInstance(context: Context): LiteRtInferenceManager {
+            return INSTANCE ?: synchronized(this) {
+                INSTANCE ?: LiteRtInferenceManager(context.applicationContext).also { INSTANCE = it }
+            }
+        }
     }
 
     private val modelsDir = File(context.filesDir, MODEL_DIR).also { it.mkdirs() }
@@ -92,8 +105,40 @@ class LiteRtInferenceManager(private val context: Context) {
     @Volatile
     private var engine: Engine? = null
 
+    private data class CachedConversation(
+        val sessionKey: String,
+        val modelId: String,
+        val systemHash: String,
+        val topK: Int,
+        val topP: Float,
+        val temperature: Float,
+        val conversation: Conversation,
+        val committedTurns: List<OfflineRagPromptBuilder.LocalChatTurn>,
+        val cumulativeChars: Int
+    )
+
     @Volatile
     private var activeConversation: Conversation? = null
+
+    @Volatile
+    private var cachedConversation: CachedConversation? = null
+
+    fun resetSession(sessionKey: String? = null) {
+        val cached = cachedConversation ?: return
+        if (sessionKey == null || cached.sessionKey == sessionKey) {
+            cachedConversation = null
+            runCatching { cached.conversation.close() }
+            if (activeConversation === cached.conversation) {
+                activeConversation = null
+            }
+        }
+    }
+
+    private fun hashSystem(text: String?): String {
+        val src = text.orEmpty()
+        val md = MessageDigest.getInstance("MD5")
+        return md.digest(src.toByteArray()).joinToString("") { "%02x".format(it) }
+    }
 
     @Volatile
     private var currentlyLoadedModelId: String? = null
@@ -103,6 +148,18 @@ class LiteRtInferenceManager(private val context: Context) {
 
     @Volatile
     private var loadedModelSupportsThinking: Boolean = false
+
+    @Volatile
+    private var loadedModelSupportsVision: Boolean = false
+
+    @Volatile
+    private var loadedModelSupportsAudio: Boolean = false
+
+    val activeModelSupportsVision: Boolean
+        get() = loadedModelSupportsVision
+
+    val activeModelSupportsAudio: Boolean
+        get() = loadedModelSupportsAudio
 
     private val litertCacheDir: File by lazy {
         File(context.cacheDir, "litert_lm_cache").also { it.mkdirs() }
@@ -186,22 +243,57 @@ class LiteRtInferenceManager(private val context: Context) {
                 val llmConfig = LlmConfig.forDevice(modelId, deviceTier)
                 val engineMaxNumTokens = llmConfig.contextSize.coerceIn(1024, MAX_NUM_TOKENS)
 
+                // Probe compiled modalities and supported backends before EngineConfig creation
+                var probedVision = modelInfo.supportsVision
+                var probedAudio = modelInfo.supportsAudio
+                var visionBackends: List<BackendType> = emptyList()
+                var audioBackends: List<BackendType> = emptyList()
+                var probedThinking = false
+                runCatching {
+                    LiteRtModelInfo.from(path).use { info ->
+                        val mods = info.inputModalities()
+                        probedVision = mods.vision
+                        probedAudio = mods.audio
+                        if (probedVision) visionBackends = info.supportedBackends(Modality.VISION)
+                        if (probedAudio) audioBackends = info.supportedBackends(Modality.AUDIO)
+                        probedThinking = (info as? LiteRtModelInfo.Llm)?.supportsThinking() == true
+                    }
+                }
+                var effVision = false
+                var effAudio = false
+
                 // Stage 1: Try GPU / NPU hardware acceleration unless model requires CPU
                 // (e.g. Qwen 3.5 GatedDeltaNet overflows in mobile OpenCL FP16)
                 if (!modelInfo.preferCpuBackend && !gpuDisabledByRuntimeError) {
                     var gpuEngine: Engine? = null
                     try {
-                        Log.i(TAG, "Attempting LiteRT-LM GPU backend initialization (maxNumTokens=$engineMaxNumTokens): $path")
+                        val (gpuVision, gpuAudio) = LocalMultimodalHelper.resolveModalityBackends(
+                            useGpuForText = true,
+                            supportsVision = probedVision,
+                            supportsAudio = probedAudio,
+                            visionBackends = visionBackends,
+                            audioBackends = audioBackends
+                        )
+                        Log.i(
+                            TAG,
+                            "Attempting LiteRT-LM GPU backend initialization (maxNumTokens=$engineMaxNumTokens, " +
+                                "vision=${gpuVision != null}, audio=${gpuAudio != null}): $path"
+                        )
                         val gpuConfig = EngineConfig(
                             modelPath = path,
                             backend = Backend.GPU(),
+                            visionBackend = gpuVision,
+                            audioBackend = gpuAudio,
                             maxNumTokens = engineMaxNumTokens,
+                            maxNumImages = if (gpuVision != null) 1 else null,
                             cacheDir = litertCacheDir.absolutePath
                         )
                         gpuEngine = Engine(gpuConfig)
                         gpuEngine.initialize()
                         candidateEngine = gpuEngine
                         initializedBackend = "GPU (Accelerated)"
+                        effVision = gpuVision != null
+                        effAudio = gpuAudio != null
                         Log.i(TAG, "LiteRT-LM GPU backend initialized successfully")
                     } catch (gpuError: Throwable) {
                         try { gpuEngine?.close() } catch (_: Throwable) {}
@@ -213,35 +305,77 @@ class LiteRtInferenceManager(private val context: Context) {
                     }
                 }
 
-                // Stage 2: Fallback to universal CPU (XNNPACK)
+                // Stage 2: Fallback to universal CPU (XNNPACK) with multimodal backends if supported
                 if (candidateEngine == null) {
+                    val (cpuVision, cpuAudio) = LocalMultimodalHelper.resolveModalityBackends(
+                        useGpuForText = false,
+                        supportsVision = probedVision,
+                        supportsAudio = probedAudio,
+                        visionBackends = visionBackends,
+                        audioBackends = audioBackends
+                    )
                     var cpuEngine: Engine? = null
                     try {
-                        Log.i(TAG, "Attempting LiteRT-LM CPU backend initialization (maxNumTokens=$engineMaxNumTokens): $path")
+                        Log.i(
+                            TAG,
+                            "Attempting LiteRT-LM CPU backend initialization (maxNumTokens=$engineMaxNumTokens, " +
+                                "vision=${cpuVision != null}, audio=${cpuAudio != null}): $path"
+                        )
                         val cpuConfig = EngineConfig(
                             modelPath = path,
                             backend = Backend.CPU(),
+                            visionBackend = cpuVision,
+                            audioBackend = cpuAudio,
                             maxNumTokens = engineMaxNumTokens,
+                            maxNumImages = if (cpuVision != null) 1 else null,
                             cacheDir = litertCacheDir.absolutePath
                         )
                         cpuEngine = Engine(cpuConfig)
                         cpuEngine.initialize()
                         candidateEngine = cpuEngine
                         initializedBackend = "CPU (XNNPACK)"
+                        effVision = cpuVision != null
+                        effAudio = cpuAudio != null
                         Log.i(TAG, "LiteRT-LM CPU backend initialized successfully")
                     } catch (cpuError: Throwable) {
                         try { cpuEngine?.close() } catch (_: Throwable) {}
-                        Log.e(TAG, "LiteRT-LM CPU backend initialization failed: ${cpuError.message}", cpuError)
-                        _activeBackend.value = "Failed"
-                        return@withContext false
+                        if (cpuVision != null || cpuAudio != null) {
+                            // Stage 3: Text-only CPU safety net so chat never breaks if multimodal delegate fails
+                            var textOnlyEngine: Engine? = null
+                            try {
+                                Log.w(
+                                    TAG,
+                                    "CPU multimodal init failed (${cpuError.message}). Retrying text-only CPU..."
+                                )
+                                val textOnlyConfig = EngineConfig(
+                                    modelPath = path,
+                                    backend = Backend.CPU(),
+                                    maxNumTokens = engineMaxNumTokens,
+                                    cacheDir = litertCacheDir.absolutePath
+                                )
+                                textOnlyEngine = Engine(textOnlyConfig)
+                                textOnlyEngine.initialize()
+                                candidateEngine = textOnlyEngine
+                                initializedBackend = "CPU (XNNPACK)"
+                                effVision = false
+                                effAudio = false
+                            } catch (textOnlyError: Throwable) {
+                                try { textOnlyEngine?.close() } catch (_: Throwable) {}
+                                Log.e(TAG, "LiteRT-LM CPU backend initialization failed: ${textOnlyError.message}", textOnlyError)
+                                _activeBackend.value = "Failed"
+                                return@withContext false
+                            }
+                        } else {
+                            Log.e(TAG, "LiteRT-LM CPU backend initialization failed: ${cpuError.message}", cpuError)
+                            _activeBackend.value = "Failed"
+                            return@withContext false
+                        }
                     }
                 }
 
-                loadedModelSupportsThinking = runCatching {
-                    LiteRtModelInfo.from(path).use { info ->
-                        (info as? LiteRtModelInfo.Llm)?.supportsThinking() == true
-                    }
-                }.getOrDefault(false)
+                loadedModelSupportsThinking = probedThinking
+                loadedModelSupportsVision = effVision
+                loadedModelSupportsAudio = effAudio
 
                 engine = candidateEngine
                 _activeBackend.value = initializedBackend
@@ -251,7 +385,8 @@ class LiteRtInferenceManager(private val context: Context) {
                     TAG,
                     "LiteRT-LM loaded model ${modelId.id} with backend $initializedBackend " +
                         "(ramTier=${deviceTier.label}, maxNumTokens=$engineMaxNumTokens, " +
-                        "supportsThinking=$loadedModelSupportsThinking, forceDisableThinking=${modelInfo.forceDisableThinking})"
+                        "supportsThinking=$loadedModelSupportsThinking, vision=$effVision, audio=$effAudio, " +
+                        "forceDisableThinking=${modelInfo.forceDisableThinking})"
                 )
                 true
             } catch (e: Throwable) {
@@ -275,7 +410,8 @@ class LiteRtInferenceManager(private val context: Context) {
         frequencyPenalty: Float,
         presencePenalty: Float,
         enableThinking: Boolean?,
-        forceDisableThinking: Boolean = false
+        forceDisableThinking: Boolean = false,
+        mediaAttachment: LocalMediaAttachment? = null
     ): Flow<String> = callbackFlow {
         try {
             val penaltyConfig = RepetitionPenaltyConfig(
@@ -290,30 +426,45 @@ class LiteRtInferenceManager(private val context: Context) {
                     ThinkingConfig(enableThinking = resolvedEnableThinking)
                 else -> null
             }
-            conv.sendMessageAsync(
-                prompt,
-                object : MessageCallback {
-                    override fun onMessage(message: Message) {
-                        val chunk = message.contents.contents
-                            .filterIsInstance<Content.Text>()
-                            .joinToString("") { it.text }
-                        if (chunk.isNotEmpty()) {
-                            trySend(chunk)
-                        }
+            val callback = object : MessageCallback {
+                override fun onMessage(message: Message) {
+                    val chunk = message.contents.contents
+                        .filterIsInstance<Content.Text>()
+                        .joinToString("") { it.text }
+                    if (chunk.isNotEmpty()) {
+                        trySend(chunk)
                     }
+                }
 
-                    override fun onDone() {
-                        close(null)
-                    }
+                override fun onDone() {
+                    close(null)
+                }
 
-                    override fun onError(throwable: Throwable) {
-                        close(throwable)
-                    }
-                },
-                repetitionPenaltyConfig = penaltyConfig,
-                maxOutputToken = maxTokens.takeIf { it > 0 },
-                thinkingConfig = thinkingConfig
-            )
+                override fun onError(throwable: Throwable) {
+                    close(throwable)
+                }
+            }
+            if (mediaAttachment != null) {
+                val contents = LocalMultimodalHelper.buildContents(
+                    prompt = LocalMultimodalHelper.defaultPromptForAttachment(prompt, mediaAttachment),
+                    attachment = mediaAttachment
+                )
+                conv.sendMessageAsync(
+                    contents,
+                    callback,
+                    repetitionPenaltyConfig = penaltyConfig,
+                    maxOutputToken = maxTokens.takeIf { it > 0 },
+                    thinkingConfig = thinkingConfig
+                )
+            } else {
+                conv.sendMessageAsync(
+                    prompt,
+                    callback,
+                    repetitionPenaltyConfig = penaltyConfig,
+                    maxOutputToken = maxTokens.takeIf { it > 0 },
+                    thinkingConfig = thinkingConfig
+                )
+            }
         } catch (e: Throwable) {
             close(e)
         }
@@ -356,9 +507,16 @@ class LiteRtInferenceManager(private val context: Context) {
         enableThinking: Boolean? = null,
         modelId: ModelId = ModelId.fromId(settingsManager.localLlmModelIdBlocking),
         systemInstruction: String? = null,
-        history: List<OfflineRagPromptBuilder.LocalChatTurn> = emptyList()
+        history: List<OfflineRagPromptBuilder.LocalChatTurn> = emptyList(),
+        sessionKey: String? = null,
+        mediaAttachment: LocalMediaAttachment? = null
     ): Flow<String> = flow {
-        val modelMaxPromptChars = LlmConfig.forContext(modelId, context).maxPromptChars
+        val baseMaxPromptChars = LlmConfig.forContext(modelId, context).maxPromptChars
+        val modelMaxPromptChars = if (mediaAttachment != null) {
+            (baseMaxPromptChars * 0.65f).toInt().coerceAtLeast(1500)
+        } else {
+            baseMaxPromptChars
+        }
         val safePayload = OfflineRagPromptBuilder.clampConversationPayload(
             OfflineRagPromptBuilder.LocalConversationPayload(
                 systemInstruction = systemInstruction,
@@ -388,23 +546,51 @@ class LiteRtInferenceManager(private val context: Context) {
             val forceNoThink = activeModelInfo.forceDisableThinking
             _isGenerating.value = true
             var conv: Conversation? = null
+            var reusingCached = false
+            var canKeepForReuse = false
             var shouldRetryOnCpu = false
             var samplerConfig: SamplerConfig? = null
+            val emittedBuilder = StringBuilder()
+            val resolvedTopK = topK.coerceAtLeast(1)
+            val resolvedTopP = topP.coerceIn(0.01f, 1.0f)
+            val resolvedTemp = temperature.coerceAtLeast(0.01f)
+            val sysHash = hashSystem(safeSystem)
             try {
                 val resolvedSampler = SamplerConfig(
-                    topK = topK.coerceAtLeast(1),
-                    topP = topP.toDouble().coerceIn(0.01, 1.0),
-                    temperature = temperature.toDouble().coerceAtLeast(0.01),
+                    topK = resolvedTopK,
+                    topP = resolvedTopP.toDouble(),
+                    temperature = resolvedTemp.toDouble(),
                     seed = 0
                 )
                 samplerConfig = resolvedSampler
-                val conversationConfig = buildConversationConfig(
-                    samplerConfig = resolvedSampler,
-                    systemInstruction = safeSystem,
-                    history = safeHistory
-                )
 
-                conv = currentEngine.createConversation(conversationConfig)
+                val existingCache = cachedConversation
+                if (mediaAttachment == null &&
+                    sessionKey != null &&
+                    existingCache != null &&
+                    existingCache.sessionKey == sessionKey &&
+                    existingCache.modelId == modelId.id &&
+                    existingCache.systemHash == sysHash &&
+                    existingCache.topK == resolvedTopK &&
+                    existingCache.topP == resolvedTopP &&
+                    existingCache.temperature == resolvedTemp &&
+                    existingCache.committedTurns == safeHistory &&
+                    (existingCache.cumulativeChars + safePrompt.length) < (modelMaxPromptChars * 0.85f).toInt()
+                ) {
+                    conv = existingCache.conversation
+                    reusingCached = true
+                    Log.d(TAG, "Reusing KV-cached LiteRT-LM Conversation for session=$sessionKey (${safeHistory.size} turns)")
+                } else {
+                    if (existingCache != null && (sessionKey != null || mediaAttachment != null)) {
+                        resetSession()
+                    }
+                    val conversationConfig = buildConversationConfig(
+                        samplerConfig = resolvedSampler,
+                        systemInstruction = safeSystem,
+                        history = safeHistory
+                    )
+                    conv = currentEngine.createConversation(conversationConfig)
+                }
                 activeConversation = conv
 
                 var emittedChars = 0
@@ -416,19 +602,41 @@ class LiteRtInferenceManager(private val context: Context) {
                     frequencyPenalty = frequencyPenalty,
                     presencePenalty = presencePenalty,
                     enableThinking = enableThinking,
-                    forceDisableThinking = forceNoThink
+                    forceDisableThinking = forceNoThink,
+                    mediaAttachment = mediaAttachment
                 ).collect { delta ->
                     emittedChars += delta.length
+                    if (sessionKey != null && mediaAttachment == null) emittedBuilder.append(delta)
                     emit(delta)
                 }
                 if (emittedChars == 0 && _activeBackend.value.contains("GPU")) {
                     Log.w(TAG, "GPU backend emitted 0 chars (possible FP16 NaN collapse). Falling back to CPU (XNNPACK)...")
                     shouldRetryOnCpu = true
+                } else if (mediaAttachment == null && sessionKey != null && emittedChars > 0) {
+                    val updatedTurns = safeHistory + listOf(
+                        OfflineRagPromptBuilder.LocalChatTurn(isModel = false, content = safePrompt),
+                        OfflineRagPromptBuilder.LocalChatTurn(isModel = true, content = emittedBuilder.toString())
+                    )
+                    val prevChars = if (reusingCached) existingCache?.cumulativeChars ?: 0 else (safeSystem?.length ?: 0) + safeHistory.sumOf { it.content.length }
+                    cachedConversation = CachedConversation(
+                        sessionKey = sessionKey,
+                        modelId = modelId.id,
+                        systemHash = sysHash,
+                        topK = resolvedTopK,
+                        topP = resolvedTopP,
+                        temperature = resolvedTemp,
+                        conversation = conv!!,
+                        committedTurns = updatedTurns,
+                        cumulativeChars = prevChars + safePrompt.length + emittedChars
+                    )
+                    canKeepForReuse = true
                 }
             } catch (e: CancellationException) {
                 Log.d(TAG, "LiteRT-LM stream generation cancelled")
+                if (reusingCached) resetSession()
                 throw e
             } catch (e: Throwable) {
+                if (reusingCached) resetSession()
                 Log.e(TAG, "LiteRT-LM stream generation error: ${e.message}", e)
                 val errMsg = e.message.orEmpty()
                 if (errMsg.contains("Input token ids are too long", ignoreCase = true) ||
@@ -441,7 +649,7 @@ class LiteRtInferenceManager(private val context: Context) {
                                 history = emptyList(),
                                 prompt = safePrompt
                             ),
-                            maxChars = 5_000
+                            maxChars = if (mediaAttachment != null) 3_000 else 5_000
                         )
                         val emergencyConfig = samplerConfig?.let {
                             buildConversationConfig(it, emergencyPayload.systemInstruction, emptyList())
@@ -450,19 +658,24 @@ class LiteRtInferenceManager(private val context: Context) {
                         )
                         val retryConv = currentEngine.createConversation(emergencyConfig)
                         activeConversation = retryConv
-                        streamConversation(
-                            conv = retryConv,
-                            prompt = emergencyPayload.prompt,
-                            maxTokens = maxTokens,
-                            repeatPenalty = repeatPenalty,
-                            frequencyPenalty = frequencyPenalty,
-                            presencePenalty = presencePenalty,
-                            enableThinking = enableThinking,
-                            forceDisableThinking = forceNoThink
-                        ).collect { delta ->
-                            emit(delta)
+                        try {
+                            streamConversation(
+                                conv = retryConv,
+                                prompt = emergencyPayload.prompt,
+                                maxTokens = maxTokens,
+                                repeatPenalty = repeatPenalty,
+                                frequencyPenalty = frequencyPenalty,
+                                presencePenalty = presencePenalty,
+                                enableThinking = enableThinking,
+                                forceDisableThinking = forceNoThink,
+                                mediaAttachment = mediaAttachment
+                            ).collect { delta ->
+                                emit(delta)
+                            }
+                        } finally {
+                            try { retryConv.close() } catch (_: Throwable) {}
+                            if (activeConversation === retryConv) activeConversation = null
                         }
-                        try { retryConv.close() } catch (_: Throwable) {}
                     } catch (retryEx: Throwable) {
                         Log.e(TAG, "Emergency clamp retry failed: ${retryEx.message}", retryEx)
                         emit("Error: Note context was too large for on-device memory. Please ask a more specific question.")
@@ -474,9 +687,14 @@ class LiteRtInferenceManager(private val context: Context) {
                     emit("Error: ${e.message}")
                 }
             } finally {
-                try {
-                    conv?.close()
-                } catch (_: Throwable) {}
+                if (!canKeepForReuse) {
+                    try {
+                        conv?.close()
+                    } catch (_: Throwable) {}
+                    if (cachedConversation?.conversation === conv) {
+                        cachedConversation = null
+                    }
+                }
                 if (activeConversation == conv) {
                     activeConversation = null
                 }
@@ -507,7 +725,8 @@ class LiteRtInferenceManager(private val context: Context) {
                             frequencyPenalty = frequencyPenalty,
                             presencePenalty = presencePenalty,
                             enableThinking = enableThinking,
-                            forceDisableThinking = forceNoThink
+                            forceDisableThinking = forceNoThink,
+                            mediaAttachment = mediaAttachment
                         ).collect { delta ->
                             emit(delta)
                         }
@@ -690,6 +909,7 @@ class LiteRtInferenceManager(private val context: Context) {
             activeConversation?.close()
         } catch (_: Throwable) {}
         activeConversation = null
+        resetSession()
         _isGenerating.value = false
     }
 

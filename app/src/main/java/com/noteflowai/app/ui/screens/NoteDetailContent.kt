@@ -105,6 +105,12 @@ fun NoteDetailContent(
     }
 
     var isEditingContent by remember { mutableStateOf(false) }
+    var showDiscardDialog by remember { mutableStateOf(false) }
+    var pendingExitAfterDiscard by remember { mutableStateOf(false) }
+    var lastRecordedDraft by remember(note.fileName) { mutableStateOf(note.content) }
+    var skipNextUndoSnapshot by remember { mutableStateOf(false) }
+    val canUndo by viewModel.canUndoNoteEditFlow.collectAsStateWithLifecycle()
+    val canRedo by viewModel.canRedoNoteEditFlow.collectAsStateWithLifecycle()
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameTitleText by remember(note.fileName) {
         mutableStateOf(note.fileName.removeSuffix(".json").removeSuffix(".txt"))
@@ -113,6 +119,39 @@ fun NoteDetailContent(
     var editedContent by remember { mutableStateOf(note.content) }
     var textFieldValue by remember(note.content) {
         mutableStateOf(TextFieldValue(text = note.content, selection = TextRange(0)))
+    }
+    val hasUnsavedChanges = isEditingContent && textFieldValue.text != note.content
+    fun requestExitEdit(exitScreenAfter: Boolean) {
+        if (hasUnsavedChanges) {
+            pendingExitAfterDiscard = exitScreenAfter
+            showDiscardDialog = true
+        } else {
+            isEditingContent = false
+            viewModel.clearNoteEditHistory()
+            if (exitScreenAfter) {
+                viewModel.clearSelection()
+                onBack()
+            }
+        }
+    }
+    androidx.activity.compose.BackHandler(enabled = isEditingContent) {
+        requestExitEdit(exitScreenAfter = false)
+    }
+    LaunchedEffect(isEditingContent, textFieldValue.text) {
+        if (!isEditingContent) return@LaunchedEffect
+        val current = textFieldValue.text
+        if (skipNextUndoSnapshot) {
+            skipNextUndoSnapshot = false
+            lastRecordedDraft = current
+            return@LaunchedEffect
+        }
+        if (current != lastRecordedDraft) {
+            kotlinx.coroutines.delay(400)
+            if (textFieldValue.text == current && current != lastRecordedDraft) {
+                viewModel.recordNoteEditSnapshot(lastRecordedDraft)
+                lastRecordedDraft = current
+            }
+        }
     }
     val wordCount = remember(note.content) {
         val trimmed = note.content.trim()
@@ -225,8 +264,12 @@ fun NoteDetailContent(
                 },
                 navigationIcon = {
                     IconButton(onClick = {
-                        viewModel.clearSelection()
-                        onBack()
+                        if (isEditingContent) {
+                            requestExitEdit(exitScreenAfter = true)
+                        } else {
+                            viewModel.clearSelection()
+                            onBack()
+                        }
                     }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.notes_desc_close))
                     }
@@ -235,20 +278,32 @@ fun NoteDetailContent(
                     if (isEditingContent) {
                         IconButton(
                             onClick = {
-                                val restored = viewModel.undoNoteEdit(textFieldValue.text)
-                                if (restored != null) textFieldValue = textFieldValue.copy(text = restored)
+                                val restored = viewModel.undoNoteDraft(textFieldValue.text)
+                                if (restored != null) {
+                                    skipNextUndoSnapshot = true
+                                    textFieldValue = textFieldValue.copy(
+                                        text = restored,
+                                        selection = TextRange(restored.length)
+                                    )
+                                }
                             },
-                            enabled = viewModel.canUndoNoteEdit
+                            enabled = canUndo
                         ) {
                             @Suppress("DEPRECATION")
                             Icon(Icons.Default.Undo, contentDescription = stringResource(R.string.notes_desc_undo), modifier = Modifier.size(20.dp))
                         }
                         IconButton(
                             onClick = {
-                                val redone = viewModel.redoNoteEdit(textFieldValue.text)
-                                if (redone != null) textFieldValue = textFieldValue.copy(text = redone)
+                                val redone = viewModel.redoNoteDraft(textFieldValue.text)
+                                if (redone != null) {
+                                    skipNextUndoSnapshot = true
+                                    textFieldValue = textFieldValue.copy(
+                                        text = redone,
+                                        selection = TextRange(redone.length)
+                                    )
+                                }
                             },
-                            enabled = viewModel.canRedoNoteEdit
+                            enabled = canRedo
                         ) {
                             @Suppress("DEPRECATION")
                             Icon(Icons.Default.Redo, contentDescription = stringResource(R.string.notes_desc_redo), modifier = Modifier.size(20.dp))
@@ -257,6 +312,7 @@ fun NoteDetailContent(
                             onClick = {
                                 viewModel.updateNoteContent(note, textFieldValue.text)
                                 isEditingContent = false
+                                viewModel.clearNoteEditHistory()
                             }
                         ) {
                             Icon(
@@ -403,6 +459,10 @@ fun NoteDetailContent(
                             text = textFieldValue.text,
                             selection = textFieldValue.selection,
                             onFormat = { newText, newSelection ->
+                                if (newText != textFieldValue.text) {
+                                    viewModel.recordNoteEditSnapshot(textFieldValue.text)
+                                    skipNextUndoSnapshot = true
+                                }
                                 textFieldValue = textFieldValue.copy(
                                     text = newText,
                                     selection = newSelection
@@ -826,19 +886,23 @@ fun NoteDetailContent(
                         Button(onClick = {
                             viewModel.updateNoteContent(note, textFieldValue.text)
                             isEditingContent = false
+                            viewModel.clearNoteEditHistory()
                         }) {
                             Text(stringResource(R.string.notes_edit_save))
                         }
                         TextButton(onClick = {
-                            isEditingContent = false
-                            textFieldValue = TextFieldValue(text = note.content, selection = TextRange(0))
+                            requestExitEdit(exitScreenAfter = false)
                         }) {
                             Text(stringResource(R.string.notes_edit_cancel))
                         }
                     }
                 } else {
                     FloatingActionButton(
-                        onClick = { isEditingContent = true },
+                        onClick = {
+                            lastRecordedDraft = textFieldValue.text
+                            viewModel.clearNoteEditHistory()
+                            isEditingContent = true
+                        },
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier.padding(AppSpacing.sm)
@@ -848,6 +912,50 @@ fun NoteDetailContent(
                 }
             }
         }
+    }
+
+    if (showDiscardDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardDialog = false },
+            title = { Text("Unsaved changes", fontWeight = FontWeight.Bold) },
+            text = { Text("Save your changes before leaving this note?") },
+            confirmButton = {
+                Button(onClick = {
+                    val exitAfter = pendingExitAfterDiscard
+                    viewModel.updateNoteContent(note, textFieldValue.text)
+                    showDiscardDialog = false
+                    isEditingContent = false
+                    viewModel.clearNoteEditHistory()
+                    if (exitAfter) {
+                        viewModel.clearSelection()
+                        onBack()
+                    }
+                }) {
+                    Text(stringResource(R.string.notes_edit_save))
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
+                    TextButton(onClick = {
+                        val exitAfter = pendingExitAfterDiscard
+                        showDiscardDialog = false
+                        textFieldValue = TextFieldValue(text = note.content, selection = TextRange(0))
+                        lastRecordedDraft = note.content
+                        isEditingContent = false
+                        viewModel.clearNoteEditHistory()
+                        if (exitAfter) {
+                            viewModel.clearSelection()
+                            onBack()
+                        }
+                    }) {
+                        Text("Discard")
+                    }
+                    TextButton(onClick = { showDiscardDialog = false }) {
+                        Text("Keep editing")
+                    }
+                }
+            }
+        )
     }
 
     if (showDeleteConfirm && noteToDelete != null) {

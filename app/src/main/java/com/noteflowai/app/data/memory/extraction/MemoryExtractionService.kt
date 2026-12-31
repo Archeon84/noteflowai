@@ -42,7 +42,10 @@ import java.util.UUID
  * - User confirmation is required before anything becomes ACTIVE
  * - Due dates and owners are only set if explicitly stated
  */
-class MemoryExtractionService(private val context: Context) {
+class MemoryExtractionService(
+    private val context: Context,
+    private val liteRtInferenceManager: com.noteflowai.app.data.LiteRtInferenceManager? = null
+) {
 
     private val gson = Gson()
     private val aiChatRepository = AiChatRepository()
@@ -58,13 +61,17 @@ class MemoryExtractionService(private val context: Context) {
 
     companion object {
         private const val TAG = "MemoryExtractionService"
+        private const val LOCAL_CHUNK_MAX_CHARS = 1_800
 
         @Volatile
         private var INSTANCE: MemoryExtractionService? = null
 
         fun getInstance(context: Context): MemoryExtractionService {
             return INSTANCE ?: synchronized(this) {
-                INSTANCE ?: MemoryExtractionService(context.applicationContext).also { INSTANCE = it }
+                INSTANCE ?: MemoryExtractionService(
+                    context.applicationContext,
+                    com.noteflowai.app.data.LiteRtInferenceManager.getInstance(context)
+                ).also { INSTANCE = it }
             }
         }
     }
@@ -96,18 +103,24 @@ class MemoryExtractionService(private val context: Context) {
             )
         }
 
-        if (baseUrl.isBlank() || (provider != "Ollama" && provider != "LM Studio" && apiKey.isBlank())) {
-            Log.w(TAG, "AI not configured, skipping extraction")
-            return ExtractionResult(0, 0, 0, 0, 0, listOf("AI not configured"))
-        }
+        val isLocalOnly = settings.isLocalOnlyMode.first()
+        val isLoopback = com.noteflowai.app.data.NetworkModule.isLoopbackUrl(baseUrl)
+        val isRemoteConfigured = baseUrl.isNotBlank() &&
+            !provider.equals("Local", ignoreCase = true) &&
+            !provider.equals("Local (On-Device)", ignoreCase = true) &&
+            (provider == "Ollama" || provider == "LM Studio" || apiKey.isNotBlank())
+        val isRemoteAllowed = isRemoteConfigured && (!isLocalOnly || isLoopback)
 
-        // Local-Only Mode: segment text must not leave the device. Loopback
-        // endpoints (on-device Ollama/LM Studio) stay allowed.
-        if (settings.isLocalOnlyMode.first() &&
-            !com.noteflowai.app.data.NetworkModule.isLoopbackUrl(baseUrl)
-        ) {
-            Log.w(TAG, "Local-Only Mode: skipping remote extraction (non-loopback endpoint)")
-            return ExtractionResult(0, 0, 0, 0, 0, listOf("Local-Only Mode: remote extraction disabled"))
+        val localEngine = liteRtInferenceManager ?: com.noteflowai.app.data.LiteRtInferenceManager.getInstance(context)
+        val hasLocalModel = runCatching { localEngine.getModelPath() != null }.getOrDefault(false)
+
+        if (!isRemoteAllowed && !hasLocalModel) {
+            val reason = when {
+                isLocalOnly && isRemoteConfigured && !isLoopback -> "Local-Only Mode: remote extraction disabled"
+                else -> "AI not configured"
+            }
+            Log.w(TAG, "$reason (and no local model downloaded), skipping extraction")
+            return ExtractionResult(0, 0, 0, 0, 0, listOf(reason))
         }
 
         // Build input segments
@@ -126,38 +139,43 @@ class MemoryExtractionService(private val context: Context) {
 
         val validSegmentIds = segments.map { it.id }.toSet()
 
-        // Build prompt
-        val systemPrompt = ExtractionPrompt.buildSystemPrompt()
-        val userMessage = ExtractionPrompt.buildUserMessage(inputSegments)
-
-        val messages = listOf(
-            ChatMessage(role = "user", content = userMessage)
-        )
-
         return try {
-            // Call LLM (non-streaming for extraction)
-            val response = aiChatRepository.getResponse(
-                baseUrl = baseUrl,
-                provider = provider,
-                apiKey = apiKey,
-                model = model,
-                systemPrompt = systemPrompt,
-                messages = messages,
-                temperature = 0.1f // Low temperature for precise extraction
-            )
-            val responseText = response.content
-
-            if (responseText.isNullOrBlank()) {
-                return ExtractionResult(0, 0, 0, 0, 0, listOf("Empty response from LLM"))
+            val (extractionResponse, usedModelLabel) = if (isRemoteAllowed) {
+                // Cloud / loopback HTTP extraction
+                val systemPrompt = ExtractionPrompt.buildSystemPrompt()
+                val userMessage = ExtractionPrompt.buildUserMessage(inputSegments)
+                val response = aiChatRepository.getResponse(
+                    baseUrl = baseUrl,
+                    provider = provider,
+                    apiKey = apiKey,
+                    model = model,
+                    systemPrompt = systemPrompt,
+                    messages = listOf(ChatMessage(role = "user", content = userMessage)),
+                    temperature = 0.1f
+                )
+                val responseText = response.content
+                if (responseText.isNullOrBlank()) {
+                    if (hasLocalModel) {
+                        extractOfflineChunked(localEngine, settings, inputSegments)
+                    } else {
+                        return ExtractionResult(0, 0, 0, 0, 0, listOf("Empty response from LLM"))
+                    }
+                } else {
+                    val parsed = parseResponse(responseText)
+                    if (parsed == null) {
+                        return ExtractionResult(0, 0, 0, 0, 0, listOf("Failed to parse LLM response as JSON"))
+                    }
+                    parsed to model
+                }
+            } else {
+                extractOfflineChunked(localEngine, settings, inputSegments)
             }
 
-            // Parse JSON response
-            val extractionResponse = parseResponse(responseText)
             if (extractionResponse == null) {
                 return ExtractionResult(0, 0, 0, 0, 0, listOf("Failed to parse LLM response as JSON"))
             }
 
-            // Validate
+            // Validate merged response (handles cross-chunk relations cleanly)
             val validation = ExtractionValidator.validate(extractionResponse, validSegmentIds)
 
             // Store results. Store failures are collected (not just logged):
@@ -231,7 +249,7 @@ class MemoryExtractionService(private val context: Context) {
                         sourceSegmentId = segmentId,
                         sourceId = sourceSegment?.sourceId ?: segments.first().sourceId,
                         confidence = extractedObj.confidence.coerceIn(0f, 1f),
-                        extractionModel = model,
+                        extractionModel = usedModelLabel,
                         dueAt = parseDate(extractedObj.due_at),
                         reviewAt = parseDate(extractedObj.review_at)
                     )
@@ -379,6 +397,73 @@ class MemoryExtractionService(private val context: Context) {
                 errors = listOf("Extraction failed: ${e.message}")
             )
         }
+    }
+
+    private suspend fun extractOfflineChunked(
+        localEngine: com.noteflowai.app.data.LiteRtInferenceManager,
+        settings: SettingsManager,
+        inputSegments: List<ExtractionInputSegment>
+    ): Pair<ExtractionResponse?, String> {
+        val modelLabel = "local:${settings.localLlmModelIdBlocking}"
+        val compactSystem = ExtractionPrompt.buildCompactSystemPrompt()
+        val chunks = mutableListOf<List<ExtractionInputSegment>>()
+        var current = mutableListOf<ExtractionInputSegment>()
+        var currentChars = 0
+
+        for (seg in inputSegments) {
+            val segLen = seg.text.length + seg.segmentId.length + 64
+            if (current.isNotEmpty() && currentChars + segLen > LOCAL_CHUNK_MAX_CHARS) {
+                chunks.add(current)
+                current = mutableListOf()
+                currentChars = 0
+            }
+            val clippedSeg = if (seg.text.length > LOCAL_CHUNK_MAX_CHARS - 200) {
+                seg.copy(text = seg.text.take(LOCAL_CHUNK_MAX_CHARS - 200))
+            } else seg
+            current.add(clippedSeg)
+            currentChars += clippedSeg.text.length + clippedSeg.segmentId.length + 64
+        }
+        if (current.isNotEmpty()) chunks.add(current)
+
+        val entities = mutableListOf<ExtractedEntity>()
+        val memoryObjects = mutableListOf<ExtractedMemoryObject>()
+        val timeline = mutableListOf<ExtractedTimelineEntry>()
+        val relations = mutableListOf<ExtractedRelation>()
+        var parsedAny = false
+
+        for (chunk in chunks) {
+            val userMsg = ExtractionPrompt.buildUserMessage(chunk)
+            val sb = StringBuilder()
+            localEngine.generateFlow(
+                prompt = userMsg,
+                maxTokens = 768,
+                temperature = 0.1f,
+                topP = 0.8f,
+                topK = 20,
+                enableThinking = false,
+                systemInstruction = compactSystem,
+                history = emptyList()
+            ).collect { delta -> sb.append(delta) }
+            val raw = sb.toString()
+            val parsed = parseResponse(raw)
+            if (parsed != null) {
+                parsedAny = true
+                entities.addAll(parsed.entities)
+                memoryObjects.addAll(parsed.memory_objects)
+                timeline.addAll(parsed.timeline)
+                relations.addAll(parsed.relations)
+            }
+        }
+
+        val merged = if (parsedAny) {
+            ExtractionResponse(
+                entities = entities,
+                memory_objects = memoryObjects,
+                timeline = timeline,
+                relations = relations
+            )
+        } else null
+        return merged to modelLabel
     }
 
     private fun parseResponse(responseText: String): ExtractionResponse? {

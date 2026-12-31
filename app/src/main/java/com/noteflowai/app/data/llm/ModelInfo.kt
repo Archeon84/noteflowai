@@ -34,7 +34,9 @@ data class ModelInfo(
     val preferCpuBackend: Boolean = false,
     val forceDisableThinking: Boolean = false,
     val minRamGb: Int = 4,
-    val hardwareHint: String = ""
+    val hardwareHint: String = "",
+    val supportsVision: Boolean = false,
+    val supportsAudio: Boolean = false
 ) {
     val hfUrl: String
         get() = "https://huggingface.co/$hfRepo/resolve/main/$hfFile"
@@ -72,7 +74,9 @@ object AvailableModels {
         isOptional = false,
         approximateSizeMb = 2470,
         minRamGb = 8,
-        hardwareHint = "GPU Accelerated · 8 GB+ RAM"
+        hardwareHint = "GPU · Vision & Audio · 8 GB+ RAM",
+        supportsVision = true,
+        supportsAudio = true
     )
 
     val GEMMA_4_E4B = ModelInfo(
@@ -85,7 +89,9 @@ object AvailableModels {
         isOptional = true,
         approximateSizeMb = 3490,
         minRamGb = 12,
-        hardwareHint = "GPU Accelerated · 12 GB+ RAM"
+        hardwareHint = "GPU · Vision & Audio · 12 GB+ RAM",
+        supportsVision = true,
+        supportsAudio = true
     )
 
     val ALL = listOf(QWEN_3_5_0_8B, GEMMA_4_E2B, GEMMA_4_E4B)
@@ -98,15 +104,16 @@ object AvailableModels {
         DeviceRamTier.detect(context) == DeviceRamTier.LOW_4GB
 
     fun getDefaultForTier(tier: DeviceRamTier): ModelInfo = when (tier) {
-        DeviceRamTier.LOW_4GB, DeviceRamTier.MID_6GB -> QWEN_3_5_0_8B
-        DeviceRamTier.STANDARD_8GB, DeviceRamTier.HIGH_12GB -> GEMMA_4_E2B
+        DeviceRamTier.LOW_4GB,
+        DeviceRamTier.MID_6GB,
+        DeviceRamTier.STANDARD_8GB,
+        DeviceRamTier.HIGH_12GB -> QWEN_3_5_0_8B
         DeviceRamTier.ULTRA_16GB -> GEMMA_4_E4B
     }
 
     /**
      * Returns the automatic default model matched to the host device's RAM tier:
-     * - 4–6 GB RAM -> NoteFlow Qwen 3.5 0.8B (~754 MB)
-     * - 8–12 GB RAM -> Gemma 4 E2B (~2.47 GB)
+     * - 4–12 GB RAM -> NoteFlow Qwen 3.5 0.8B (~754 MB, RAG-tuned)
      * - 16 GB+ RAM -> Gemma 4 E4B (~3.49 GB)
      */
     fun getDefault(context: Context): ModelInfo =

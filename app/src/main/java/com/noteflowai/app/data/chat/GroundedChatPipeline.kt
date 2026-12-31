@@ -40,6 +40,13 @@ class GroundedChatPipeline(
     }
 
     /**
+     * Phase A pre-call gate. Call before invoking the LLM to avoid wasted generation
+     * when retrieval is empty, below threshold, or conflicting on retrieved sources.
+     */
+    fun checkPreCall(retrievalResults: List<RetrievalResult>): PreCallRefuser.PreCallDecision =
+        preCallRefuser.decide(retrievalResults, retrievalConfig)
+
+    /**
      * Run the full grounded pipeline for a single turn.
      *
      * @param retrievalResults The retrieval results for this turn (used for Phase A and Phase B)
@@ -71,9 +78,10 @@ class GroundedChatPipeline(
                 val reconciler = CitationReconciler(sourceSegmentRepository)
                 val reconciledCitations = reconciler.reconcile(response, retrievalResults)
 
-                // Validate claims
+                // Validate claims (only memory IDs present in retrieved context are accepted)
                 val claimValidator = ClaimValidator(embedder)
-                val validatedResponse = claimValidator.validate(response, reconciledCitations)
+                val knownMemoryIds = retrievalResults.mapNotNull { it.memoryObjectId }.toSet()
+                val validatedResponse = claimValidator.validate(response, reconciledCitations, knownMemoryIds)
 
                 // Resolve disposition
                 val resolver = GroundingDispositionResolver(maxAttempts = 2)

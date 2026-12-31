@@ -1,5 +1,9 @@
 package com.noteflowai.app.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.foundation.background
@@ -15,6 +19,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CalendarToday
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Mic
@@ -22,6 +29,12 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.core.content.ContextCompat
+import com.noteflowai.app.data.calendar.CalendarMeetingReader
+import com.noteflowai.app.ui.components.MeetingDossierSheet
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
@@ -163,12 +176,45 @@ fun HomeScreen(
         }
         Spacer(modifier = Modifier.height(AppSpacing.xl))
 
-        // Hero command (Perplexity-inspired): large rounded search field with gradient underline
+        // Hero command: explicit Search Notes vs Ask AI toggle
+        var heroAskAiMode by remember { mutableStateOf(false) }
+        val morningBrief by viewModel.morningBriefSummary.collectAsStateWithLifecycle()
+        val homeContext = androidx.compose.ui.platform.LocalContext.current
+        LaunchedEffect(hasMemoryFeatures) {
+            if (hasMemoryFeatures) viewModel.refreshMorningBrief()
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
+            FilterChip(
+                selected = !heroAskAiMode,
+                onClick = { heroAskAiMode = false },
+                label = { Text("Search Notes", style = MaterialTheme.typography.labelSmall) },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(14.dp)) }
+            )
+            FilterChip(
+                selected = heroAskAiMode,
+                onClick = { heroAskAiMode = true },
+                label = { Text("Ask AI", style = MaterialTheme.typography.labelSmall) },
+                leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(14.dp)) }
+            )
+        }
+        Spacer(modifier = Modifier.height(AppSpacing.xs))
         OutlinedTextField(
             value = searchText,
             onValueChange = { searchText = it },
-            placeholder = { Text(stringResource(R.string.home_hero_hint), style = MaterialTheme.typography.titleMedium) },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = stringResource(R.string.home_search_hint), tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)) },
+            placeholder = {
+                Text(
+                    if (heroAskAiMode) "Ask your notes anything..." else stringResource(R.string.home_hero_hint),
+                    style = MaterialTheme.typography.titleMedium
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    if (heroAskAiMode) Icons.Default.AutoAwesome else Icons.Default.Search,
+                    contentDescription = stringResource(R.string.home_search_hint),
+                    tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+                )
+            },
             singleLine = true,
             shape = RoundedCornerShape(AppRadius.medium),
             colors = OutlinedTextFieldDefaults.colors(
@@ -179,8 +225,15 @@ fun HomeScreen(
             ),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = {
-                viewModel.setSearchQuery(searchText.trim())
-                onNavigate(Screen.NOTES)
+                val query = searchText.trim()
+                if (heroAskAiMode && query.isNotBlank()) {
+                    searchText = ""
+                    onNavigate(Screen.CHAT)
+                    viewModel.sendChatMessage(query)
+                } else {
+                    viewModel.setSearchQuery(query)
+                    onNavigate(Screen.NOTES)
+                }
             }),
             modifier = Modifier.fillMaxWidth()
         )
@@ -198,7 +251,14 @@ fun HomeScreen(
             QuickAction(
                 icon = Icons.Default.Mic,
                 label = stringResource(R.string.nav_label_record),
-                onClick = { onNavigate(Screen.RECORD) },
+                onClick = {
+                    onNavigate(Screen.RECORD)
+                    val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+                        homeContext,
+                        android.Manifest.permission.RECORD_AUDIO
+                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    if (granted) viewModel.startRecording()
+                },
                 modifier = Modifier.weight(1f)
             )
             QuickAction(
@@ -225,8 +285,277 @@ fun HomeScreen(
         }
         Spacer(modifier = Modifier.height(AppSpacing.xl))
 
-        // Memory & insights teaser — restrained
+        // Today's Executive Morning Brief card
         if (hasMemoryFeatures) {
+            val upcomingMeetings by viewModel.upcomingMeetings.collectAsStateWithLifecycle()
+            val selectedMeetingDossier by viewModel.selectedMeetingDossier.collectAsStateWithLifecycle()
+            val isLoadingDossier by viewModel.isLoadingDossier.collectAsStateWithLifecycle()
+            var hasCalendarPermission by remember {
+                mutableStateOf(CalendarMeetingReader.hasCalendarPermission(homeContext))
+            }
+            var dismissedCalendarPrompt by remember { mutableStateOf(false) }
+            val calendarPermissionLauncher = rememberLauncherForActivityResult(
+                ActivityResultContracts.RequestPermission()
+            ) { granted ->
+                hasCalendarPermission = granted
+                if (granted) viewModel.refreshUpcomingMeetings()
+            }
+            LaunchedEffect(hasCalendarPermission) {
+                if (hasCalendarPermission) viewModel.refreshUpcomingMeetings()
+            }
+
+            Surface(
+                shape = RoundedCornerShape(AppRadius.large),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(AppSpacing.md)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Today's Brief",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
+                            TextButton(onClick = { onNavigate(Screen.ACTION_CENTER) }) {
+                                Text("Action Center", style = MaterialTheme.typography.labelSmall)
+                            }
+                            TextButton(onClick = { onNavigate(Screen.DIGEST) }) {
+                                Text("Open Digest", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                    val allClear = morningBrief.overdueCount == 0 &&
+                        morningBrief.dueTodayCount == 0 &&
+                        morningBrief.waitingOnOthersCount == 0 &&
+                        morningBrief.pendingConflictsCount == 0 &&
+                        morningBrief.pendingReviewCount == 0
+                    if (allClear) {
+                        Text(
+                            text = "All clear for today — no overdue items or open conflicts.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                        )
+                    } else {
+                        androidx.compose.foundation.lazy.LazyRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs)
+                        ) {
+                            if (morningBrief.overdueCount > 0) {
+                                item {
+                                    AssistChip(
+                                        onClick = { onNavigate(Screen.COMMITMENT_DASHBOARD) },
+                                        label = { Text("${morningBrief.overdueCount} Overdue", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error) }
+                                    )
+                                }
+                            }
+                            if (morningBrief.dueTodayCount > 0) {
+                                item {
+                                    AssistChip(
+                                        onClick = { onNavigate(Screen.COMMITMENT_DASHBOARD) },
+                                        label = { Text("${morningBrief.dueTodayCount} Today", style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                }
+                            }
+                            if (morningBrief.waitingOnOthersCount > 0) {
+                                item {
+                                    AssistChip(
+                                        onClick = { onNavigate(Screen.COMMITMENT_DASHBOARD) },
+                                        label = { Text("${morningBrief.waitingOnOthersCount} Waiting", style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                }
+                            }
+                            if (morningBrief.pendingConflictsCount > 0) {
+                                item {
+                                    AssistChip(
+                                        onClick = { onNavigate(Screen.CONFLICT_DETECTION) },
+                                        label = { Text("${morningBrief.pendingConflictsCount} Conflicts", style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                }
+                            }
+                            if (morningBrief.pendingReviewCount > 0) {
+                                item {
+                                    AssistChip(
+                                        onClick = { onNavigate(Screen.ACTION_CENTER) },
+                                        label = { Text("${morningBrief.pendingReviewCount} Triage", style = MaterialTheme.typography.labelSmall) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(AppSpacing.sm))
+
+            // Track 3A: Pre-Meeting Dossier card (graceful opt-in)
+            if (hasCalendarPermission && upcomingMeetings.isNotEmpty()) {
+                val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+                val next = upcomingMeetings.first()
+                Surface(
+                    shape = RoundedCornerShape(AppRadius.large),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(AppSpacing.md)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Default.CalendarToday,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(AppSpacing.sm))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Up Next · ${timeFmt.format(Date(next.startEpochMs))}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = next.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val extraCount = if (upcomingMeetings.size > 1) " · +${upcomingMeetings.size - 1} more" else ""
+                                Text(
+                                    text = "${next.attendees.size} attendee${if (next.attendees.size == 1) "" else "s"}$extraCount",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+                                )
+                            }
+                            TextButton(
+                                onClick = { viewModel.openMeetingDossier(next) },
+                                enabled = !isLoadingDossier
+                            ) {
+                                Text(if (isLoadingDossier) "Loading..." else "1-Tap Brief", style = MaterialTheme.typography.labelSmall)
+                            }
+                            IconButton(
+                                onClick = {
+                                    onNavigate(Screen.RECORD)
+                                    val granted = ContextCompat.checkSelfPermission(
+                                        homeContext,
+                                        Manifest.permission.RECORD_AUDIO
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (granted) viewModel.startRecording()
+                                },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Mic,
+                                    contentDescription = "Record Meeting",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        if (upcomingMeetings.size > 1) {
+                            Spacer(modifier = Modifier.height(AppSpacing.xs))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(AppSpacing.xs)) {
+                                items(upcomingMeetings.drop(1).take(2), key = { "${it.eventId}_${it.startEpochMs}" }) { meeting ->
+                                    AssistChip(
+                                        onClick = { viewModel.openMeetingDossier(meeting) },
+                                        label = {
+                                            Text(
+                                                "${timeFmt.format(Date(meeting.startEpochMs))} ${meeting.title}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(AppSpacing.sm))
+            } else if (!hasCalendarPermission && !dismissedCalendarPrompt) {
+                Surface(
+                    shape = RoundedCornerShape(AppRadius.medium),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = AppSpacing.md, vertical = AppSpacing.xs),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Default.CalendarToday,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(AppSpacing.sm))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Pre-Meeting Dossier",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "1-tap offline brief before meetings",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                            )
+                        }
+                        TextButton(onClick = { calendarPermissionLauncher.launch(Manifest.permission.READ_CALENDAR) }) {
+                            Text("Connect", style = MaterialTheme.typography.labelSmall)
+                        }
+                        IconButton(
+                            onClick = { dismissedCalendarPrompt = true },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Dismiss",
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(AppSpacing.sm))
+            }
+
+            selectedMeetingDossier?.let { dossier ->
+                MeetingDossierSheet(
+                    dossier = dossier,
+                    onDismiss = { viewModel.dismissMeetingDossier() },
+                    onOpenNote = { fileName ->
+                        viewModel.dismissMeetingDossier()
+                        viewModel.selectNoteByFileName(fileName)
+                        onNavigate(Screen.NOTE_DETAIL)
+                    },
+                    onStartRecording = {
+                        viewModel.dismissMeetingDossier()
+                        onNavigate(Screen.RECORD)
+                        val granted = ContextCompat.checkSelfPermission(
+                            homeContext,
+                            Manifest.permission.RECORD_AUDIO
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (granted) viewModel.startRecording()
+                    },
+                    onOpenActionCenter = {
+                        viewModel.dismissMeetingDossier()
+                        onNavigate(Screen.ACTION_CENTER)
+                    }
+                )
+            }
+
+            Spacer(modifier = Modifier.height(AppSpacing.xs))
+
             Surface(
                 onClick = { onNavigate(Screen.MEMORY) },
                 shape = RoundedCornerShape(AppRadius.large),

@@ -42,6 +42,7 @@ private val RE_THEMATIC_BREAK = Regex("^[-*_]{3,}$")
 private val RE_SEPARATOR = Regex("^[-:]+$")
 private val RE_CHECKBOX = Regex("^-\\s+\\[([ xX])]\\s+(.*)")
 private val RE_IMAGE = Regex("^!\\[([^]]*)]\\(([^)]+)\\)")
+private val RE_LINK = Regex("\\[([^\\]]+)\\]\\((https?://[^)\\s]+)\\)")
 private val RE_CITATION = Regex("\\[(\\d+)\\]")
 
 @Composable
@@ -111,18 +112,29 @@ fun MarkdownRenderer(
                     val annotated = buildAnnotatedString {
                         appendInlineMarkdown(this, block.text, textColor, onCitationClick, citationColor)
                     }
-                    if (onCitationClick != null) {
+                    val hasLinks = remember(annotated) {
+                        annotated.getStringAnnotations(tag = "url", start = 0, end = annotated.length).isNotEmpty()
+                    }
+                    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+                    if (onCitationClick != null || hasLinks) {
                         @Suppress("DEPRECATION")
                         androidx.compose.foundation.text.ClickableText(
                             text = annotated,
                             style = MaterialTheme.typography.bodyMedium.copy(color = textColor, lineHeight = 22.sp),
                             onClick = { offset ->
-                                annotated.getStringAnnotations(tag = "citation", start = offset, end = offset)
+                                annotated.getStringAnnotations(tag = "url", start = offset, end = offset)
                                     .firstOrNull()?.let { annotation ->
-                                        annotation.item.toIntOrNull()?.let { markerIdx ->
-                                            onCitationClick(markerIdx)
-                                        }
+                                        runCatching { uriHandler.openUri(annotation.item) }
+                                        return@ClickableText
                                     }
+                                if (onCitationClick != null) {
+                                    annotated.getStringAnnotations(tag = "citation", start = offset, end = offset)
+                                        .firstOrNull()?.let { annotation ->
+                                            annotation.item.toIntOrNull()?.let { markerIdx ->
+                                                onCitationClick(markerIdx)
+                                            }
+                                        }
+                                }
                             }
                         )
                     } else {
@@ -199,6 +211,10 @@ private fun ListItemsRenderer(
                 val annotated = buildAnnotatedString {
                     appendInlineMarkdown(this, item.text, textColor, onCitationClick, citationColor)
                 }
+                val hasLinks = remember(annotated) {
+                    annotated.getStringAnnotations(tag = "url", start = 0, end = annotated.length).isNotEmpty()
+                }
+                val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
                 val markerColor = if (numbered) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
                 Row(verticalAlignment = Alignment.Top) {
                     Text(
@@ -208,19 +224,26 @@ private fun ListItemsRenderer(
                         ),
                         color = markerColor
                     )
-                    if (onCitationClick != null) {
+                    if (onCitationClick != null || hasLinks) {
                         @Suppress("DEPRECATION")
                         androidx.compose.foundation.text.ClickableText(
                             text = annotated,
                             style = MaterialTheme.typography.bodyMedium.copy(color = textColor, lineHeight = 22.sp),
                             modifier = Modifier.weight(1f),
                             onClick = { offset ->
-                                annotated.getStringAnnotations(tag = "citation", start = offset, end = offset)
+                                annotated.getStringAnnotations(tag = "url", start = offset, end = offset)
                                     .firstOrNull()?.let { annotation ->
-                                        annotation.item.toIntOrNull()?.let { markerIdx ->
-                                            onCitationClick(markerIdx)
-                                        }
+                                        runCatching { uriHandler.openUri(annotation.item) }
+                                        return@ClickableText
                                     }
+                                if (onCitationClick != null) {
+                                    annotated.getStringAnnotations(tag = "citation", start = offset, end = offset)
+                                        .firstOrNull()?.let { annotation ->
+                                            annotation.item.toIntOrNull()?.let { markerIdx ->
+                                                onCitationClick(markerIdx)
+                                            }
+                                        }
+                                }
                             }
                         )
                     } else {
@@ -645,8 +668,8 @@ private fun parseTable(lines: List<String>): MdBlock.Table? {
 }
 
 private fun buildListBlock(rawItems: List<Pair<Int, Pair<String, Int?>>>): MdBlock.ListItem {
-    // Build a tree of list items based on indentation levels.
-    fun build(from: Int, minIndent: Int): List<MdBlock.ListItem> {
+    // Build a tree of list items based on indentation levels, returning the next unconsumed index.
+    fun build(from: Int, minIndent: Int): Pair<List<MdBlock.ListItem>, Int> {
         val items = mutableListOf<MdBlock.ListItem>()
         var idx = from
         while (idx < rawItems.size) {
@@ -656,13 +679,15 @@ private fun buildListBlock(rawItems: List<Pair<Int, Pair<String, Int?>>>): MdBlo
             val children = mutableListOf<MdBlock.ListItem>()
             idx++
             if (idx < rawItems.size && rawItems[idx].first > indent) {
-                children.addAll(build(idx, rawItems[idx].first))
+                val (nestedItems, nextIdx) = build(idx, rawItems[idx].first)
+                children.addAll(nestedItems)
+                idx = nextIdx
             }
             items.add(MdBlock.ListItem(text, number, indent, children))
         }
-        return items
+        return items to idx
     }
-    val top = build(0, rawItems.first().first)
+    val (top, _) = build(0, rawItems.first().first)
     // Wrap top-level list as a single root node (text unused, number null).
     return MdBlock.ListItem("", null, rawItems.first().first, top)
 }
@@ -703,6 +728,9 @@ private fun appendInlineMarkdown(
         val boldUnderscoreIdx = remaining.indexOf("__")
         // Italic _
         val italicUnderscoreIdx = remaining.indexOf('_')
+        // Markdown link [label](https://...)
+        val linkMatch = RE_LINK.find(remaining)
+        val linkIdx = linkMatch?.range?.first ?: -1
         // Citation marker [N] (e.g. [1], [12])
         val citationMatch = if (onCitationClick != null) RE_CITATION.find(remaining) else null
         val citationIdx = citationMatch?.range?.first ?: -1
@@ -714,6 +742,7 @@ private fun appendInlineMarkdown(
             Triple("bold", boldUnderscoreIdx, if (boldUnderscoreIdx >= 0) boldUnderscoreIdx + 2 else Int.MAX_VALUE),
             Triple("italic", italicStarIdx, if (italicStarIdx >= 0) italicStarIdx + 1 else Int.MAX_VALUE),
             Triple("italic", italicUnderscoreIdx, if (italicUnderscoreIdx >= 0) italicUnderscoreIdx + 1 else Int.MAX_VALUE),
+            Triple("link", linkIdx, if (linkMatch != null) linkMatch.range.last + 1 else Int.MAX_VALUE),
             Triple("citation", citationIdx, if (citationMatch != null) citationMatch.range.last + 1 else Int.MAX_VALUE)
         ).filter { it.second >= 0 }.minByOrNull { it.second }
 
@@ -730,6 +759,22 @@ private fun appendInlineMarkdown(
         }
 
         when (type) {
+            "link" -> {
+                val match = linkMatch!!
+                val label = match.groupValues[1]
+                val url = match.groupValues[2]
+                builder.pushStyle(
+                    SpanStyle(
+                        color = citationColor,
+                        textDecoration = TextDecoration.Underline
+                    )
+                )
+                builder.pushStringAnnotation(tag = "url", annotation = url)
+                builder.append(label)
+                builder.pop()
+                builder.pop()
+                remaining = remaining.substring(match.range.last + 1)
+            }
             "citation" -> {
                 val match = citationMatch!!
                 val markerIdx = match.groupValues[1].toInt()

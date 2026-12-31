@@ -129,6 +129,37 @@ fun DailyDigestScreen(
                     )
                 }
 
+                // Executive Commitments & Conflicts section
+                val overdueList = d.overdueCommitments.orEmpty()
+                val dueTodayList = d.dueTodayCommitments.orEmpty()
+                if (overdueList.isNotEmpty() || dueTodayList.isNotEmpty() || d.openConflictsCount > 0) {
+                    item {
+                        DigestSection(title = "Action Items & Alerts") {
+                            if (d.openConflictsCount > 0) {
+                                Text(
+                                    text = "${d.openConflictsCount} unresolved conflict(s) detected across your notes.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                            }
+                            overdueList.forEach { c ->
+                                DigestItem(
+                                    title = "Overdue: ${c.action}",
+                                    subtitle = c.owner?.let { "Owner: $it" } ?: "Needs attention"
+                                )
+                            }
+                            dueTodayList.forEach { c ->
+                                DigestItem(
+                                    title = "Due Today: ${c.action}",
+                                    subtitle = c.owner?.let { "Owner: $it" } ?: "Scheduled for today"
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Recent Activity
                 if (d.recentActivity.isNotEmpty()) {
                     item {
@@ -263,7 +294,10 @@ fun DailyDigestScreen(
                 if (d.recentActivity.isEmpty() &&
                     d.openQuestions.isEmpty() &&
                     d.staleConcepts.isEmpty() &&
-                    d.hiddenConnections.isEmpty()
+                    d.hiddenConnections.isEmpty() &&
+                    d.overdueCommitments.isNullOrEmpty() &&
+                    d.dueTodayCommitments.isNullOrEmpty() &&
+                    d.openConflictsCount == 0
                 ) {
                     item {
                         Box(

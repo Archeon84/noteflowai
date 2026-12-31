@@ -40,7 +40,6 @@ class SourceProcessingPipelineStageTest {
     private lateinit var sourceSegmentRepository: SourceSegmentRepository
     private lateinit var extractionService: MemoryExtractionService
     private lateinit var segmentEmbeddingService: SegmentEmbeddingService
-    private lateinit var segmentIndexService: SegmentIndexService
     private lateinit var relationDetectionService: RelationDetectionService
     private lateinit var settingsManager: SettingsManager
     private lateinit var connectivityChecker: ConnectivityChecker
@@ -63,7 +62,6 @@ class SourceProcessingPipelineStageTest {
         sourceSegmentRepository = mockk()
         extractionService = mockk()
         segmentEmbeddingService = mockk()
-        segmentIndexService = mockk()
         relationDetectionService = mockk()
         settingsManager = mockk()
         connectivityChecker = mockk()
@@ -78,7 +76,6 @@ class SourceProcessingPipelineStageTest {
             sourceSegmentRepository,
             extractionService,
             segmentEmbeddingService,
-            segmentIndexService,
             relationDetectionService,
             settingsManager,
             connectivityChecker
@@ -89,7 +86,6 @@ class SourceProcessingPipelineStageTest {
         coEvery { sourceSegmentRepository.getBySourceId(sourceId) } returns listOf(segment())
         coEvery { extractionService.extract(any()) } returns ExtractionResult(entitiesCreated = 1, decisionsCreated = 1, commitmentsCreated = 1, otherMemoryCreated = 1, errors = emptyList())
         coEvery { segmentEmbeddingService.embedSource(sourceId) } returns true
-        coEvery { segmentIndexService.indexSource(sourceId) } returns true
         coEvery { relationDetectionService.detectForSource(sourceId) } returns 3
     }
 

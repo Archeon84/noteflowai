@@ -22,6 +22,8 @@ import java.util.*
 class RecordingRepository(private val context: Context) {
 
     private val recordingsDir = File(context.filesDir, "recordings").also { it.mkdirs() }
+    private val stagingDir = File(context.filesDir, "recordings_staging").also { it.mkdirs() }
+    private val sidecarStore by lazy { TranscriptSidecarStore(context) }
     private val sourceSegmentManager by lazy { SourceSegmentManager.getInstance(context) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -41,7 +43,57 @@ class RecordingRepository(private val context: Context) {
     val recordingsFlow: StateFlow<List<AudioRecording>> = _recordingsFlow.asStateFlow()
 
     init {
+        recoverOrphanedRecordings()
         refresh()
+    }
+
+    /** Returns the durable staging directory for active live/scheduled recordings. */
+    fun getStagingDir(): File = stagingDir.also { it.mkdirs() }
+
+    /**
+     * Scans durable staging (`filesDir/recordings_staging/`) and legacy
+     * cache (`cacheDir/temp_*.wav`) for orphaned WAV recordings left by crashes or
+     * process kills, repairs WAV headers, and moves usable clips into `recordings/`.
+     */
+    fun recoverOrphanedRecordings(): Int {
+        var recovered = 0
+        val candidates = buildList {
+            stagingDir.listFiles()?.filter { it.isFile && it.extension.equals("wav", true) }?.let(::addAll)
+            context.cacheDir.listFiles()?.filter {
+                it.isFile && it.name.startsWith("temp_") && it.extension.equals("wav", true)
+            }?.let(::addAll)
+        }
+        for (orphan in candidates) {
+            if (orphan.length() <= 44L) {
+                runCatching { orphan.delete() }
+                continue
+            }
+            val repaired = AudioRecorderHelper.repairWavHeaderIfNeeded(orphan)
+            if (!repaired) continue
+            val baseName = sanitizeFileName(orphan.name.removePrefix("temp_"))
+            var destName = if (baseName.startsWith("recovered_")) baseName else "recovered_$baseName"
+            var dest = File(recordingsDir, destName)
+            var counter = 1
+            while (dest.exists()) {
+                val stem = destName.removeSuffix(".wav")
+                dest = File(recordingsDir, "${stem}_$counter.wav")
+                counter++
+            }
+            if (!isWithinDirectory(dest, recordingsDir)) continue
+            val moved = runCatching {
+                if (orphan.renameTo(dest)) {
+                    true
+                } else {
+                    orphan.copyTo(dest, overwrite = false)
+                    orphan.delete()
+                    true
+                }
+            }.getOrDefault(false)
+            if (moved) {
+                recovered++
+            }
+        }
+        return recovered
     }
 
     fun refresh() {
@@ -171,9 +223,12 @@ class RecordingRepository(private val context: Context) {
                     title = fileName,
                     audioUri = dest.absolutePath
                 )
-                CaptureJobScheduler.enqueue(context, fileName, SourceType.AUDIO)
-            } catch (e: Exception) {
+                // Do NOT enqueue CaptureJobScheduler here — audio has no transcript segments yet.
+                // SourceSegmentManager.onTranscriptionSaved() enqueues once segments exist.
+            } catch (_: Exception) {
                 // Capture recording is best-effort; a failure must not block saving the recording.
+            } catch (_: UnsatisfiedLinkError) {
+                // Native SQLCipher library is unavailable in JVM unit tests.
             }
         }
     }
@@ -184,6 +239,7 @@ class RecordingRepository(private val context: Context) {
             val file = File(recordingsDir, safeName)
             if (!isWithinDirectory(file, recordingsDir)) return@withContext
             file.delete()
+            sidecarStore.delete(safeName)
             removeRecordingFromList(safeName)
 
             // Personal Memory Layer: cascade delete source segments (non-blocking, behind feature flag)
@@ -197,31 +253,42 @@ class RecordingRepository(private val context: Context) {
         }
     }
 
-    suspend fun renameRecording(oldName: String, newName: String) {
-        withContext(Dispatchers.IO) {
-            val safeOldName = sanitizeFileName(oldName)
-            val cleanNewName = if (newName.endsWith(".wav")) sanitizeFileName(newName) else "${sanitizeFileName(newName)}.wav"
-            val oldFile = File(recordingsDir, safeOldName)
-            val newFile = File(recordingsDir, cleanNewName)
-            if (!isWithinDirectory(oldFile, recordingsDir) || !isWithinDirectory(newFile, recordingsDir)) return@withContext
+    suspend fun renameRecording(oldName: String, newName: String): Boolean = withContext(Dispatchers.IO) {
+        val safeOldName = sanitizeFileName(oldName)
+        val trimmedNew = newName.trim()
+        if (trimmedNew.isBlank()) return@withContext false
+        val cleanNewName = if (trimmedNew.endsWith(".wav")) sanitizeFileName(trimmedNew) else "${sanitizeFileName(trimmedNew)}.wav"
+        if (cleanNewName == safeOldName) return@withContext true
+        val oldFile = File(recordingsDir, safeOldName)
+        val newFile = File(recordingsDir, cleanNewName)
+        if (!isWithinDirectory(oldFile, recordingsDir) || !isWithinDirectory(newFile, recordingsDir)) return@withContext false
 
-            if (oldFile.exists() && !newFile.exists()) {
-                if (oldFile.renameTo(newFile)) {
-                    // Remove old, add updated
-                    removeRecordingFromList(safeOldName)
-                    val dateFormat = SimpleDateFormat("MMM dd, yyyy HH:mm", Locale.getDefault())
-                    val epoch = newFile.lastModified()
-                    addRecordingToList(AudioRecording(
-                        fileName = newFile.name,
-                        filePath = newFile.absolutePath,
-                        lastModified = dateFormat.format(Date(epoch)),
-                        fileSize = newFile.length(),
-                        durationSeconds = calculateWavDuration(newFile),
-                        lastModifiedEpoch = epoch
-                    ))
-                }
+        if (!oldFile.exists() || newFile.exists()) return@withContext false
+        if (!oldFile.renameTo(newFile)) return@withContext false
+        runCatching { sidecarStore.rename(safeOldName, cleanNewName) }
+
+        removeRecordingFromList(safeOldName)
+        val dateFormat = SimpleDateFormat("MMM dd, yyyy HH:mm", Locale.getDefault())
+        val epoch = newFile.lastModified()
+        addRecordingToList(AudioRecording(
+            fileName = newFile.name,
+            filePath = newFile.absolutePath,
+            lastModified = dateFormat.format(Date(epoch)),
+            fileSize = newFile.length(),
+            durationSeconds = calculateWavDuration(newFile),
+            lastModifiedEpoch = epoch
+        ))
+
+        CaptureJobScheduler.cancel(context, safeOldName)
+        scope.launch {
+            runCatching {
+                com.noteflowai.app.data.memory.repository.MemoryRepository(context)
+                    .renameSourceTx(safeOldName, cleanNewName)
+                com.noteflowai.app.data.memory.pipeline.SegmentEmbeddingService
+                    .getInstance(context).renameSource(safeOldName, cleanNewName)
             }
         }
+        true
     }
 
     companion object {

@@ -48,16 +48,16 @@ object FeatureFlags {
      * All flags default to false until validated.
      */
     val DEFAULTS = mapOf(
-        ENABLE_SOURCE_SEGMENTS to false,
-        ENABLE_MEMORY_DATABASE to false,
-        ENABLE_MEMORY_EXTRACTION to false,
-        ENABLE_QUERY_PLANNER to false,
+        ENABLE_SOURCE_SEGMENTS to true,
+        ENABLE_MEMORY_DATABASE to true,
+        ENABLE_MEMORY_EXTRACTION to true,
+        ENABLE_QUERY_PLANNER to true,
         ENABLE_GROUNDED_MEMORY_CHAT to false,
-        ENABLE_DECISION_TIMELINE to false,
-        ENABLE_COMMITMENT_DASHBOARD to false,
-        ENABLE_CHANGE_ANALYSIS to false,
-        ENABLE_CONFLICT_DETECTION to false,
-        ENABLE_WEEKLY_REVIEW to false,
+        ENABLE_DECISION_TIMELINE to true,
+        ENABLE_COMMITMENT_DASHBOARD to true,
+        ENABLE_CHANGE_ANALYSIS to true,
+        ENABLE_CONFLICT_DETECTION to true,
+        ENABLE_WEEKLY_REVIEW to true,
         ENABLE_EVALUATION_DASHBOARD to false
     )
 }

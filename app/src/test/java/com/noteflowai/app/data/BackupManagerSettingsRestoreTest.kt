@@ -183,4 +183,63 @@ class BackupManagerSettingsRestoreTest {
             note2.delete()
         }
     }
+
+    @Test
+    fun `restoreBackupBounded accepts binary entries within binary cap`() = runTest {
+        val sm = SettingsManager(context, InMemoryPreferencesDataStore())
+        val zipFile = File(context.cacheDir, "binary_ok_backup.zip")
+        val recDest = File(File(context.filesDir, "recordings"), "cap_test.wav")
+        recDest.delete()
+        try {
+            ZipOutputStream(FileOutputStream(zipFile)).use { zos ->
+                zos.putNextEntry(ZipEntry("recordings/cap_test.wav"))
+                // Larger than typical small JSON test cap (1024) but well under binary cap
+                zos.write(ByteArray(2048) { 1 })
+                zos.closeEntry()
+            }
+
+            val result = BackupManager(context).restoreBackupBounded(
+                backupFile = zipFile,
+                settingsManager = sm,
+                noteRepository = mockk(relaxed = true),
+                recordingRepository = mockk(relaxed = true),
+                chatRepository = mockk(relaxed = true),
+                overwrite = true,
+                maxEntryBytes = 1024L,
+                maxTotalBytes = 1024L * 1024L
+            )
+
+            assertTrue("Expected binary entry to succeed under MAX_RESTORE_BINARY_ENTRY_BYTES, got: ${result.message}", result.success)
+            assertTrue(recDest.exists() && recDest.length() == 2048L)
+        } finally {
+            zipFile.delete()
+            recDest.delete()
+        }
+    }
+
+    @Test
+    fun `restoreBackupBounded ignores corrupt non-SQLite memory db snapshot cleanly`() = runTest {
+        val sm = SettingsManager(context, InMemoryPreferencesDataStore())
+        val zipFile = File(context.cacheDir, "corrupt_memory_backup.zip")
+        try {
+            ZipOutputStream(FileOutputStream(zipFile)).use { zos ->
+                zos.putNextEntry(ZipEntry("memory/noteflow_memory.db"))
+                zos.write("NOT A VALID SQLITE FILE".toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
+
+            val result = BackupManager(context).restoreBackupBounded(
+                backupFile = zipFile,
+                settingsManager = sm,
+                noteRepository = mockk(relaxed = true),
+                recordingRepository = mockk(relaxed = true),
+                chatRepository = mockk(relaxed = true),
+                overwrite = true
+            )
+
+            assertTrue("Corrupt memory snapshot should be skipped safely without crashing: ${result.message}", result.success)
+        } finally {
+            zipFile.delete()
+        }
+    }
 }

@@ -6,10 +6,12 @@
 #include <thread>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <atomic>
 
 #include "whisper.h"
 #include <android/log.h>
-#include <sys/ptrace.h>
 #include <unistd.h>
 
 #define LOG_TAG "WhisperJNI"
@@ -19,18 +21,182 @@
 static struct whisper_context* g_ctx = nullptr;
 static std::mutex g_mutex;
 static int g_n_threads = 0;
+static std::atomic<bool> g_abort{false};
+
+static bool whisper_abort_cb(void* /* user_data */) {
+    return g_abort.load(std::memory_order_relaxed);
+}
+
+struct WavMeta {
+    bool valid = false;
+    int16_t numChannels = 0;
+    uint32_t sampleRate = 0;
+    int16_t bitsPerSample = 0;
+    uint64_t dataOffset = 0;
+    uint64_t dataSize = 0;
+    uint64_t totalSamples = 0;
+    int64_t totalDurationMs = -1;
+};
+
+static WavMeta parse_wav_metadata(std::ifstream& file) {
+    WavMeta meta;
+    if (!file.is_open()) return meta;
+    file.seekg(0, std::ios::end);
+    std::streampos endPos = file.tellg();
+    if (endPos < 44) return meta;
+    uint64_t fileSize = static_cast<uint64_t>(endPos);
+    file.seekg(0, std::ios::beg);
+
+    char header[12];
+    file.read(header, 12);
+    if (file.gcount() != 12) return meta;
+    if (memcmp(header, "RIFF", 4) != 0 || memcmp(header + 8, "WAVE", 4) != 0) return meta;
+
+    bool dataFound = false;
+    uint64_t offset = 12;
+    while (offset + 8 <= fileSize) {
+        file.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
+        char chunkId[4];
+        file.read(chunkId, 4);
+        if (file.gcount() != 4) break;
+        uint32_t chunkSize = 0;
+        file.read(reinterpret_cast<char*>(&chunkSize), 4);
+        if (file.gcount() != 4) break;
+
+        if (memcmp(chunkId, "fmt ", 4) == 0) {
+            if (chunkSize >= 16) {
+                char fmt[16];
+                file.read(fmt, 16);
+                if (file.gcount() != 16) break;
+                meta.numChannels = *reinterpret_cast<int16_t*>(fmt + 2);
+                meta.sampleRate = *reinterpret_cast<uint32_t*>(fmt + 4);
+                meta.bitsPerSample = *reinterpret_cast<int16_t*>(fmt + 14);
+            }
+        } else if (memcmp(chunkId, "data", 4) == 0) {
+            meta.dataOffset = offset + 8;
+            uint64_t remaining = (meta.dataOffset <= fileSize) ? (fileSize - meta.dataOffset) : 0;
+            meta.dataSize = std::min<uint64_t>(chunkSize, remaining);
+            dataFound = true;
+            break;
+        }
+        uint64_t nextOffset = offset + 8 + static_cast<uint64_t>(chunkSize);
+        if (nextOffset <= offset || nextOffset > fileSize) break;
+        offset = nextOffset;
+    }
+
+    if (!dataFound || meta.bitsPerSample != 16 || meta.sampleRate != 16000 || meta.numChannels != 1 || meta.dataSize < 2) {
+        return meta;
+    }
+    meta.totalSamples = meta.dataSize / 2;
+    meta.totalDurationMs = static_cast<int64_t>((meta.totalSamples * 1000ULL) / meta.sampleRate);
+    meta.valid = true;
+    return meta;
+}
+
+static std::vector<float> load_wav_window(
+    const std::string& fname,
+    int64_t offsetMs,
+    int64_t durationMs,
+    int64_t* outTotalDurationMs
+) {
+    if (outTotalDurationMs) *outTotalDurationMs = -1;
+    std::ifstream file(fname, std::ios::binary);
+    if (!file.is_open()) return {};
+    WavMeta meta = parse_wav_metadata(file);
+    if (!meta.valid) return {};
+    if (outTotalDurationMs) *outTotalDurationMs = meta.totalDurationMs;
+
+    uint64_t startSample = (offsetMs > 0) ? (static_cast<uint64_t>(offsetMs) * meta.sampleRate) / 1000ULL : 0ULL;
+    if (startSample >= meta.totalSamples) return {};
+
+    uint64_t maxSamples = meta.totalSamples - startSample;
+    uint64_t targetSamples = (durationMs > 0)
+        ? std::min<uint64_t>(maxSamples, (static_cast<uint64_t>(durationMs) * meta.sampleRate) / 1000ULL)
+        : maxSamples;
+    if (targetSamples == 0) return {};
+
+    std::vector<float> pcmf;
+    pcmf.reserve(static_cast<size_t>(targetSamples));
+    file.seekg(static_cast<std::streamoff>(meta.dataOffset + startSample * 2ULL), std::ios::beg);
+
+    constexpr size_t CHUNK_SAMPLES = 8192;
+    std::vector<int16_t> chunk(CHUNK_SAMPLES);
+    uint64_t remaining = targetSamples;
+    float fmax = 0.0f;
+    while (remaining > 0) {
+        size_t toRead = static_cast<size_t>(std::min<uint64_t>(CHUNK_SAMPLES, remaining));
+        file.read(reinterpret_cast<char*>(chunk.data()), static_cast<std::streamsize>(toRead * 2));
+        size_t samplesRead = static_cast<size_t>(file.gcount()) / 2;
+        if (samplesRead == 0) break;
+        for (size_t i = 0; i < samplesRead; ++i) {
+            float v = chunk[i] / 32768.0f;
+            float a = v < 0.0f ? -v : v;
+            if (a > fmax) fmax = a;
+            pcmf.push_back(v);
+        }
+        remaining -= samplesRead;
+    }
+
+    if (fmax > 0.0f && fmax < 0.5f) {
+        float scale = 0.7f / fmax;
+        for (size_t i = 0; i < pcmf.size(); ++i) {
+            float x = pcmf[i] * scale;
+            if (x > 1.0f) x = 1.0f - (1.0f / (x + 1.0f));
+            else if (x < -1.0f) x = -1.0f + (1.0f / (-x + 1.0f));
+            pcmf[i] = x;
+        }
+    }
+    return pcmf;
+}
+
+static std::string json_escape(const char* input) {
+    if (!input) return "";
+    std::string out;
+    out.reserve(strlen(input) + 16);
+    for (const unsigned char* p = reinterpret_cast<const unsigned char*>(input); *p; ++p) {
+        switch (*p) {
+            case '\"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (*p < 0x20) {
+                    char buf[8];
+                    snprintf(buf, sizeof(buf), "\\u%04x", *p);
+                    out += buf;
+                } else {
+                    out += static_cast<char>(*p);
+                }
+        }
+    }
+    return out;
+}
 
 // Native anti-tamper / anti-debug integrity check
 static bool native_check_tamper() {
-#ifdef NDEBUG
-    // Anti-debugging via ptrace in release builds:
-    // Only one process can trace via ptrace. If a debugger (gdb/lldb) or Frida is attached,
-    // PTRACE_TRACEME will return -1.
-    if (ptrace(PTRACE_TRACEME, 0, 1, 0) < 0) {
-        LOGW("Native security: process is already being traced");
-        return true; // Tampered / Debugger active
+    // Non-destructive TracerPid check in /proc/self/status so repeated
+    // initialize() calls within one process never fail with ptrace EPERM.
+    std::ifstream status("/proc/self/status");
+    if (status.is_open()) {
+        std::string line;
+        while (std::getline(status, line)) {
+            if (line.rfind("TracerPid:", 0) == 0) {
+                std::string pidStr = line.substr(10);
+                size_t start = pidStr.find_first_not_of(" \t");
+                if (start != std::string::npos) {
+                    int tracerPid = std::atoi(pidStr.c_str() + start);
+                    if (tracerPid > 0) {
+                        LOGW("Native security: process is being traced");
+                        return true;
+                    }
+                }
+                break;
+            }
+        }
     }
-#endif
 
     // Scan memory maps for Frida / Xposed dynamic libraries
     std::ifstream maps("/proc/self/maps");
@@ -38,9 +204,8 @@ static bool native_check_tamper() {
         std::string line;
         while (std::getline(maps, line)) {
             if (line.find("frida") != std::string::npos ||
-                line.find("gadget") != std::string::npos ||
-                line.find("xposed") != std::string::npos ||
-                line.find("substrate") != std::string::npos) {
+                line.find("frida-gadget") != std::string::npos ||
+                line.find("xposed") != std::string::npos) {
                 LOGW("Native security: Hooking module detected in memory maps");
                 return true; // Tampered
             }
@@ -258,8 +423,9 @@ Java_com_noteflowai_app_whisper_WhisperBridge_transcribe(
     const char* langCode = env->GetStringUTFChars(language, nullptr);
     const char* promptStr = initialPrompt ? env->GetStringUTFChars(initialPrompt, nullptr) : nullptr;
 
-    LOGI("transcribe: path=%s lang=%s translate=%d prompt=%s", audioPath, langCode, !transcribe,
-         promptStr ? promptStr : "(none)");
+    g_abort.store(false, std::memory_order_relaxed);
+    LOGI("transcribe: lang=%s translate=%d prompt_len=%zu", langCode, !transcribe,
+         promptStr ? strlen(promptStr) : 0);
 
     std::vector<float> pcmf = load_wav(audioPath);
     env->ReleaseStringUTFChars(audioFilePath, audioPath);
@@ -313,11 +479,13 @@ Java_com_noteflowai_app_whisper_WhisperBridge_transcribe(
     params.no_context = false;             // allow cross-segment context for continuity
     params.single_segment = false;         // allow multiple segments for better segmentation
     params.max_tokens = 0;                 // no limit on tokens per segment
+    params.abort_callback = whisper_abort_cb;
+    params.abort_callback_user_data = nullptr;
 
     // Set initial prompt if provided
     if (promptStr && promptStr[0] != '\0') {
         params.initial_prompt = promptStr;
-        LOGI("transcribe: using initial_prompt='%s'", promptStr);
+        LOGI("transcribe: using initial_prompt len=%zu", strlen(promptStr));
     }
 
     LOGI("transcribe: pcmf.size=%zu lang='%s' translate=%d threads=%d",
@@ -338,15 +506,146 @@ Java_com_noteflowai_app_whisper_WhisperBridge_transcribe(
     for (int i = 0; i < n_segments; ++i) {
         const char* text = whisper_full_get_segment_text(g_ctx, i);
         float no_speech_prob = whisper_full_get_segment_no_speech_prob(g_ctx, i);
-        LOGI("transcribe: segment[%d] no_speech_prob=%.3f text='%s'", i, no_speech_prob, text);
+        size_t seg_len = text ? strlen(text) : 0;
+        LOGI("transcribe: segment[%d] no_speech_prob=%.3f len=%zu", i, no_speech_prob, seg_len);
         result += text;
         if (i < n_segments - 1) result += " ";
     }
 
-    LOGI("transcribe: result='%s'", result.c_str());
+    LOGI("transcribe: result_len=%zu", result.size());
     env->ReleaseStringUTFChars(language, langCode);
     if (promptStr) env->ReleaseStringUTFChars(initialPrompt, promptStr);
     return env->NewStringUTF(result.c_str());
+}
+
+JNIEXPORT void JNICALL
+Java_com_noteflowai_app_whisper_WhisperBridge_cancelTranscription(
+    JNIEnv* /* env */,
+    jobject /* this */) {
+    g_abort.store(true, std::memory_order_relaxed);
+    LOGI("cancelTranscription: abort flag set");
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_noteflowai_app_whisper_WhisperBridge_getWavDurationMs(
+    JNIEnv* env,
+    jobject /* this */,
+    jstring audioFilePath) {
+    const char* audioPath = env->GetStringUTFChars(audioFilePath, nullptr);
+    std::ifstream file(audioPath, std::ios::binary);
+    WavMeta meta = parse_wav_metadata(file);
+    env->ReleaseStringUTFChars(audioFilePath, audioPath);
+    return meta.valid ? static_cast<jlong>(meta.totalDurationMs) : -1L;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_noteflowai_app_whisper_WhisperBridge_transcribeWindowWithTimestamps(
+    JNIEnv* env,
+    jobject /* this */,
+    jstring audioFilePath,
+    jstring language,
+    jboolean transcribe,
+    jstring initialPrompt,
+    jlong offsetMs,
+    jlong durationMs) {
+
+    if (!g_ctx) {
+        return env->NewStringUTF("[Error: Whisper engine not initialized. Load a model first.]");
+    }
+
+    g_abort.store(false, std::memory_order_relaxed);
+    const char* audioPath = env->GetStringUTFChars(audioFilePath, nullptr);
+    const char* langCode = env->GetStringUTFChars(language, nullptr);
+    const char* promptStr = initialPrompt ? env->GetStringUTFChars(initialPrompt, nullptr) : nullptr;
+
+    int64_t totalDurationMs = -1;
+    std::vector<float> pcmf = load_wav_window(audioPath, offsetMs, durationMs, &totalDurationMs);
+    env->ReleaseStringUTFChars(audioFilePath, audioPath);
+
+    if (pcmf.empty()) {
+        env->ReleaseStringUTFChars(language, langCode);
+        if (promptStr) env->ReleaseStringUTFChars(initialPrompt, promptStr);
+        return env->NewStringUTF("[]");
+    }
+    if (pcmf.size() < 4800) {
+        env->ReleaseStringUTFChars(language, langCode);
+        if (promptStr) env->ReleaseStringUTFChars(initialPrompt, promptStr);
+        return env->NewStringUTF("[]");
+    }
+
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_ctx) {
+        env->ReleaseStringUTFChars(language, langCode);
+        if (promptStr) env->ReleaseStringUTFChars(initialPrompt, promptStr);
+        return env->NewStringUTF("[Error: Whisper engine not initialized. Load a model first.]");
+    }
+    if (g_abort.load(std::memory_order_relaxed)) {
+        env->ReleaseStringUTFChars(language, langCode);
+        if (promptStr) env->ReleaseStringUTFChars(initialPrompt, promptStr);
+        return env->NewStringUTF("[ABORTED]");
+    }
+
+    bool needDetect = (langCode == nullptr || langCode[0] == '\0' || strcmp(langCode, "auto") == 0);
+    whisper_full_params params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+    params.translate = !transcribe;
+    params.language = needDetect ? "auto" : langCode;
+    params.detect_language = false;
+    params.print_realtime = false;
+    params.print_progress = false;
+    params.print_timestamps = false;
+    params.greedy.best_of = 1;
+    params.n_threads = g_n_threads;
+    params.no_speech_thold = 0.6f;
+    params.logprob_thold = -1.0f;
+    params.entropy_thold = 2.4f;
+    params.max_initial_ts = 1.0f;
+    params.suppress_blank = true;
+    params.suppress_nst = true;
+    params.no_context = false;
+    params.single_segment = false;
+    params.max_tokens = 0;
+    params.abort_callback = whisper_abort_cb;
+    params.abort_callback_user_data = nullptr;
+    if (promptStr && promptStr[0] != '\0') {
+        params.initial_prompt = promptStr;
+    }
+
+    LOGI("transcribeWindow: offsetMs=%lld durationMs=%lld samples=%zu totalMs=%lld",
+         (long long)offsetMs, (long long)durationMs, pcmf.size(), (long long)totalDurationMs);
+
+    int ret = whisper_full(g_ctx, params, pcmf.data(), static_cast<int>(pcmf.size()));
+    env->ReleaseStringUTFChars(language, langCode);
+    if (promptStr) env->ReleaseStringUTFChars(initialPrompt, promptStr);
+
+    if (g_abort.load(std::memory_order_relaxed)) {
+        return env->NewStringUTF("[ABORTED]");
+    }
+    if (ret != 0) {
+        LOGW("transcribeWindow: whisper_full returned %d", ret);
+        return env->NewStringUTF("[Error: Whisper processing failed. The audio may be corrupted or unsupported.]");
+    }
+
+    const int n_segments = whisper_full_n_segments(g_ctx);
+    std::string json = "[";
+    bool first = true;
+    for (int i = 0; i < n_segments; ++i) {
+        const char* text = whisper_full_get_segment_text(g_ctx, i);
+        if (!text || text[0] == '\0') continue;
+        int64_t t0Ms = whisper_full_get_segment_t0(g_ctx, i) * 10LL + static_cast<int64_t>(offsetMs);
+        int64_t t1Ms = whisper_full_get_segment_t1(g_ctx, i) * 10LL + static_cast<int64_t>(offsetMs);
+        float noSpeech = whisper_full_get_segment_no_speech_prob(g_ctx, i);
+        if (!first) json += ",";
+        first = false;
+        char numBuf[128];
+        snprintf(numBuf, sizeof(numBuf), "{\"t0\":%lld,\"t1\":%lld,\"noSpeech\":%.3f,\"text\":\"",
+                 (long long)t0Ms, (long long)t1Ms, noSpeech);
+        json += numBuf;
+        json += json_escape(text);
+        json += "\"}";
+    }
+    json += "]";
+    LOGI("transcribeWindow: n_segments=%d json_len=%zu", n_segments, json.size());
+    return env->NewStringUTF(json.c_str());
 }
 
 JNIEXPORT void JNICALL

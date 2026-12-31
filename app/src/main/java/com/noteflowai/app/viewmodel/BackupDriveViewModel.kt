@@ -16,9 +16,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -53,6 +55,155 @@ class BackupDriveViewModel(application: Application) : AndroidViewModel(applicat
 
     private val _googleEmail = MutableStateFlow(googleDriveManager.getSignedInEmail())
     val googleEmail: StateFlow<String?> = _googleEmail.asStateFlow()
+
+    private val _hasDriveBackupPassword = MutableStateFlow(settingsManager.driveBackupPasswordBlocking.isNotBlank())
+    val hasDriveBackupPassword: StateFlow<Boolean> = _hasDriveBackupPassword.asStateFlow()
+
+    // SAF Markdown Vault Sync state
+    val vaultSyncTreeUri: StateFlow<String?> = settingsManager.vaultSyncTreeUri
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    val vaultSyncLastEpoch: StateFlow<Long> = settingsManager.vaultSyncLastEpoch
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0L)
+    val vaultSyncAutoEnabled: StateFlow<Boolean> = settingsManager.vaultSyncAutoEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    private val _isVaultSyncing = MutableStateFlow(false)
+    val isVaultSyncing: StateFlow<Boolean> = _isVaultSyncing.asStateFlow()
+
+    private val _vaultSyncMessage = MutableStateFlow("")
+    val vaultSyncMessage: StateFlow<String> = _vaultSyncMessage.asStateFlow()
+
+    // Local MCP Server Mode state (desktop AI bridge)
+    val mcpServerEnabled: StateFlow<Boolean> = settingsManager.mcpServerEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    val mcpServerPort: StateFlow<Int> = settingsManager.mcpServerPort
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.noteflowai.app.data.mcp.LocalMcpServer.DEFAULT_PORT)
+    val mcpAllowLan: StateFlow<Boolean> = settingsManager.mcpAllowLan
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    val mcpAuthToken: StateFlow<String> = settingsManager.mcpAuthToken
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+    val mcpStatus: StateFlow<com.noteflowai.app.service.McpServerStatus> =
+        com.noteflowai.app.service.McpServerService.status
+
+    fun setMcpServerEnabled(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            if (enabled) {
+                settingsManager.getOrCreateMcpAuthToken()
+                settingsManager.setMcpServerEnabled(true)
+                com.noteflowai.app.service.McpServerService.start(app)
+            } else {
+                settingsManager.setMcpServerEnabled(false)
+                com.noteflowai.app.service.McpServerService.stop(app)
+            }
+        }
+    }
+
+    fun setMcpAllowLan(allow: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            val isLocalOnly = com.noteflowai.app.data.NetworkModule.isLocalOnly() || settingsManager.isLocalOnlyModeBlocking
+            val effective = allow && !isLocalOnly
+            settingsManager.setMcpAllowLan(effective)
+            if (com.noteflowai.app.service.McpServerService.status.value.isRunning) {
+                com.noteflowai.app.service.McpServerService.start(app)
+            }
+        }
+    }
+
+    fun rotateMcpToken() {
+        viewModelScope.launch(Dispatchers.IO) {
+            settingsManager.rotateMcpAuthToken()
+            if (com.noteflowai.app.service.McpServerService.status.value.isRunning) {
+                com.noteflowai.app.service.McpServerService.start(getApplication())
+            }
+        }
+    }
+
+    fun ensureMcpToken(): String = settingsManager.getOrCreateMcpAuthToken()
+
+    fun getMcpDesktopConfigSnippet(): String {
+        val status = com.noteflowai.app.service.McpServerService.status.value
+        val port = if (status.isRunning) status.port else settingsManager.mcpServerPortBlocking
+        val url = if (status.isRunning) status.endpointUrl else "http://127.0.0.1:$port/mcp"
+        val token = settingsManager.getOrCreateMcpAuthToken()
+        return com.noteflowai.app.data.mcp.LocalMcpServer.buildDesktopConfigJson(url, token)
+    }
+
+    fun connectVaultFolder(treeUri: android.net.Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            runCatching { app.contentResolver.takePersistableUriPermission(treeUri, flags) }
+            settingsManager.setVaultSyncTreeUri(treeUri.toString())
+            syncMarkdownVaultNowInternal(treeUri)
+        }
+    }
+
+    fun disconnectVaultFolder() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val current = settingsManager.vaultSyncTreeUriBlocking
+            if (!current.isNullOrBlank()) {
+                val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                runCatching {
+                    getApplication<Application>().contentResolver.releasePersistableUriPermission(
+                        android.net.Uri.parse(current),
+                        flags
+                    )
+                }
+            }
+            settingsManager.setVaultSyncTreeUri(null)
+            settingsManager.setVaultSyncAutoEnabled(false)
+            _vaultSyncMessage.value = "Disconnected Markdown vault folder"
+        }
+    }
+
+    fun setVaultSyncAutoEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsManager.setVaultSyncAutoEnabled(enabled)
+        }
+    }
+
+    fun syncMarkdownVaultNow() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val uriStr = settingsManager.vaultSyncTreeUriBlocking
+            if (uriStr.isNullOrBlank()) {
+                _vaultSyncMessage.value = "Choose a vault folder first"
+                return@launch
+            }
+            syncMarkdownVaultNowInternal(android.net.Uri.parse(uriStr))
+        }
+    }
+
+    private suspend fun syncMarkdownVaultNowInternal(treeUri: android.net.Uri) {
+        if (_isVaultSyncing.value) return
+        _isVaultSyncing.value = true
+        _vaultSyncMessage.value = "Syncing Markdown vault..."
+        try {
+            val result = com.noteflowai.app.data.sync.SafMarkdownVaultSyncManager(getApplication())
+                .sync(treeUri, noteRepository)
+            if (result.success) {
+                settingsManager.setVaultSyncLastEpoch(System.currentTimeMillis())
+            }
+            _vaultSyncMessage.value = result.message
+        } catch (e: Exception) {
+            _vaultSyncMessage.value = "Vault sync failed: ${e.message}"
+        } finally {
+            _isVaultSyncing.value = false
+        }
+    }
+
+    fun setDriveBackupPassword(password: String) {
+        viewModelScope.launch {
+            settingsManager.setDriveBackupPassword(password)
+            _hasDriveBackupPassword.value = password.trim().isNotBlank()
+            _backupMessage.value = if (password.trim().isNotBlank()) {
+                "Drive backup encryption password saved"
+            } else {
+                "Drive backup encryption password cleared (auto-sync paused)"
+            }
+        }
+    }
 
     fun setIncludeRecordings(value: Boolean) { _includeRecordings.value = value }
 
@@ -172,10 +323,16 @@ class BackupDriveViewModel(application: Application) : AndroidViewModel(applicat
                     _backupMessage.value = "Blocked by Local-Only Mode: cloud upload disabled."
                     return@launch
                 }
+                val effectivePassword = password?.takeIf { it.isNotBlank() }
+                    ?: settingsManager.driveBackupPasswordBlocking.takeIf { it.isNotBlank() }
+                if (effectivePassword == null) {
+                    _backupMessage.value = "Set a Drive encryption password before syncing to Google Drive"
+                    return@launch
+                }
                 val result = backupManager.createBackup(
                     settingsManager, noteRepository, recordingRepository, chatRepository,
                     includeRecordings = _includeRecordings.value,
-                    password = password
+                    password = effectivePassword
                 )
                 if (!result.success || result.file == null) {
                     _backupMessage.value = result.message
@@ -183,7 +340,11 @@ class BackupDriveViewModel(application: Application) : AndroidViewModel(applicat
                 }
 
                 _backupMessage.value = "Uploading to Google Drive..."
-                val driveResult = googleDriveManager.uploadBackup(result.file!!)
+                val driveResult = try {
+                    googleDriveManager.uploadBackup(result.file!!)
+                } finally {
+                    runCatching { result.file?.delete() }
+                }
                 _backupMessage.value = driveResult.message
             } catch (e: Exception) {
                 _backupMessage.value = "Google Drive backup failed: ${e.message}"
@@ -209,7 +370,9 @@ class BackupDriveViewModel(application: Application) : AndroidViewModel(applicat
                 }
 
                 _backupMessage.value = "Restoring..."
-                val restoreResult = backupManager.restoreBackup(driveResult.file, settingsManager, noteRepository, recordingRepository, chatRepository, true, password)
+                val effectivePassword = password?.takeIf { it.isNotBlank() }
+                    ?: settingsManager.driveBackupPasswordBlocking.takeIf { it.isNotBlank() }
+                val restoreResult = backupManager.restoreBackup(driveResult.file, settingsManager, noteRepository, recordingRepository, chatRepository, true, effectivePassword)
                 _backupMessage.value = restoreResult.message
             } catch (e: Exception) {
                 _backupMessage.value = "Google Drive restore failed: ${e.message}"
@@ -254,16 +417,38 @@ class BackupDriveViewModel(application: Application) : AndroidViewModel(applicat
         autoSyncJob = viewModelScope.launch {
             delay(5000)
             withContext(Dispatchers.IO) {
+                // Local SAF Markdown Vault sync works 100% offline — run even in Local-Only Mode.
+                val vaultUriStr = settingsManager.vaultSyncTreeUriBlocking
+                if (!vaultUriStr.isNullOrBlank() && settingsManager.vaultSyncAutoEnabledBlocking) {
+                    try {
+                        syncMarkdownVaultNowInternal(android.net.Uri.parse(vaultUriStr))
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Vault auto-sync failed: ${e.message}")
+                    }
+                }
                 if (com.noteflowai.app.data.NetworkModule.isLocalOnly() || settingsManager.isLocalOnlyMode.first()) {
                     Log.i(TAG, "Auto-sync skipped: Local-Only Mode is active")
                     return@withContext
                 }
                 if (_isGoogleSignedIn.value) {
+                    val passphrase = settingsManager.driveBackupPasswordBlocking
+                    if (passphrase.isBlank()) {
+                        Log.i(TAG, "Auto-sync skipped: Drive backup encryption password not configured")
+                        return@withContext
+                    }
                     try {
-                        val result = backupManager.createBackup(settingsManager, noteRepository, recordingRepository, chatRepository, includeRecordings = false)
+                        val result = backupManager.createBackup(
+                            settingsManager, noteRepository, recordingRepository, chatRepository,
+                            includeRecordings = false,
+                            password = passphrase
+                        )
                         if (result.success && result.file != null) {
-                            googleDriveManager.uploadBackup(result.file)
-                            Log.i(TAG, "Auto-sync completed")
+                            try {
+                                googleDriveManager.uploadBackup(result.file, remoteFileName = "NoteFlowAI_AutoSync.enc.zip")
+                                Log.i(TAG, "Encrypted auto-sync completed")
+                            } finally {
+                                runCatching { result.file.delete() }
+                            }
                         }
                     } catch (e: Exception) {
                         Log.e(TAG, "Auto-sync failed: ${e.message}")

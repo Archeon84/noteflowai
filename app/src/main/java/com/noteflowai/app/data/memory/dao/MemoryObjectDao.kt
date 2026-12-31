@@ -60,6 +60,9 @@ interface MemoryObjectDao {
     @Query("SELECT * FROM memory_objects WHERE sourceSegmentId = :segmentId AND normalizedStatement = :normalizedStatement LIMIT 1")
     suspend fun getBySegmentAndStatement(segmentId: String, normalizedStatement: String): MemoryObject?
 
+    @Query("UPDATE memory_objects SET sourceId = :newSourceId WHERE sourceId = :oldSourceId")
+    suspend fun renameSource(oldSourceId: String, newSourceId: String)
+
     @Query("DELETE FROM memory_objects WHERE id = :id")
     suspend fun deleteById(id: String)
 

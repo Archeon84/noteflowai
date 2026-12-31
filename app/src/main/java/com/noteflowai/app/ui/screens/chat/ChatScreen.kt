@@ -87,6 +87,10 @@ fun ChatScreen(
     val aiProvider by viewModel.aiProvider.collectAsStateWithLifecycle()
     val isLocalOnlyMode by viewModel.isLocalOnlyMode.collectAsStateWithLifecycle()
     val isLocalActive = aiProvider.equals("Local", ignoreCase = true) || isLocalOnlyMode
+    val activeLocalModelId by viewModel.activeLocalLlmModelId.collectAsStateWithLifecycle(initialValue = viewModel.defaultLocalLlmModelId)
+    val activeLocalModelInfo = remember(activeLocalModelId) {
+        AvailableModels.get(ModelId.fromId(activeLocalModelId))
+    }
     val isLocalLoading by viewModel.isLlamaInferenceLoading.collectAsStateWithLifecycle()
     val isLocalReady by viewModel.isLlamaInferenceReady.collectAsStateWithLifecycle()
     val isLlamaDownloading by viewModel.isLlamaInferenceDownloading.collectAsStateWithLifecycle()
@@ -307,12 +311,7 @@ fun ChatScreen(
                             )
                         )
                         IconButton(onClick = { showConfigDialog = true }) {
-                            Icon(Icons.Default.Settings, contentDescription = stringResource(R.string.chat_desc_config))
-                        }
-                        if (onOpenSettings != null) {
-                            IconButton(onClick = onOpenSettings) {
-                                Icon(Icons.Default.Tune, contentDescription = stringResource(R.string.nav_desc_settings))
-                            }
+                            Icon(Icons.Default.Tune, contentDescription = stringResource(R.string.chat_desc_config))
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
@@ -584,6 +583,24 @@ fun ChatScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
+                                if (isLocalActive && currentAttachmentType in setOf("image", "audio")) {
+                                    val (badgeText, isNative) = when (currentAttachmentType) {
+                                        "image" -> if (activeLocalModelInfo.supportsVision) "Native Vision" to true else "OCR" to false
+                                        else -> if (activeLocalModelInfo.supportsAudio) "Native Audio ≤30s" to true else "Whisper" to false
+                                    }
+                                    Spacer(Modifier.width(AppSpacing.xs))
+                                    Surface(
+                                        color = if (isNative) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                        shape = RoundedCornerShape(AppRadius.small)
+                                    ) {
+                                        Text(
+                                            text = badgeText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isNative) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
                                 IconButton(onClick = { currentAttachmentUri = null; currentAttachmentType = null; currentAttachmentName = null }, modifier = Modifier.size(48.dp)) {
                                     Icon(Icons.Default.Close, contentDescription = stringResource(R.string.chat_desc_remove), modifier = Modifier.size(16.dp))
                                 }
@@ -751,35 +768,10 @@ fun ChatScreen(
     }
 
     if (showConfigDialog) {
-        val aiProvider by viewModel.aiProvider.collectAsStateWithLifecycle()
-        val aiApiKey by viewModel.aiApiKey.collectAsStateWithLifecycle()
-        val aiBaseUrl by viewModel.aiBaseUrl.collectAsStateWithLifecycle()
-        val aiSystemPrompt by viewModel.aiSystemPrompt.collectAsStateWithLifecycle()
-        val temperature by viewModel.aiTemperature.collectAsStateWithLifecycle()
-        val presencePenalty by viewModel.aiPresencePenalty.collectAsStateWithLifecycle()
-        val topP by viewModel.aiTopP.collectAsStateWithLifecycle()
-        val aiContextTokens by viewModel.aiContextTokens.collectAsStateWithLifecycle()
-        val aiKvCache by viewModel.aiKvCache.collectAsStateWithLifecycle()
-        val aiSearchApiUrl by viewModel.aiSearchApiUrl.collectAsStateWithLifecycle()
-        val aiSearchApiKey by viewModel.aiSearchApiKey.collectAsStateWithLifecycle()
-        val aiMaxRequestsPerMin by viewModel.aiMaxRequestsPerMin.collectAsStateWithLifecycle()
-        AiConfigDialog(
+        AiQuickSwitcherSheet(
             viewModel = viewModel,
-            initialProvider = aiProvider,
-            initialApiKey = aiApiKey,
-            initialBaseUrl = aiBaseUrl,
-            initialModel = aiModelName,
-            initialPrompt = aiSystemPrompt,
-            initialTemp = temperature,
-            initialPenalty = presencePenalty,
-            initialTopP = topP,
-            initialContextTokens = aiContextTokens,
-            initialKvCache = aiKvCache,
-            initialWebSearchEnabled = aiWebSearchEnabled,
-            initialSearchApiUrl = aiSearchApiUrl,
-            initialSearchApiKey = aiSearchApiKey,
-            initialMaxRequestsPerMin = aiMaxRequestsPerMin,
-            onDismiss = { showConfigDialog = false }
+            onDismiss = { showConfigDialog = false },
+            onOpenAllSettings = onOpenSettings
         )
     }
 
@@ -984,828 +976,219 @@ internal fun detectAttachmentType(context: android.content.Context, uri: android
     return DetectedAttachment(type = type, fileName = fileName, isSupported = isSupported)
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AiConfigDialog(
+fun AiQuickSwitcherSheet(
     viewModel: MainViewModel,
-    initialProvider: String,
-    initialApiKey: String,
-    initialBaseUrl: String,
-    initialModel: String,
-    initialPrompt: String,
-    initialTemp: Float,
-    initialPenalty: Float,
-    initialTopP: Float,
-    initialContextTokens: Int,
-    initialKvCache: Boolean,
-    initialWebSearchEnabled: Boolean = false,
-    initialSearchApiUrl: String = "",
-    initialSearchApiKey: String = "",
-    initialMaxRequestsPerMin: Int = 0,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onOpenAllSettings: (() -> Unit)? = null
 ) {
-    val isInitiallyLocal = initialProvider.equals("Local", ignoreCase = true) || initialProvider.contains("Local", ignoreCase = true)
-    var selectedTab by remember { mutableIntStateOf(if (isInitiallyLocal) 0 else 1) }
-
-    var tempProvider by remember { mutableStateOf(initialProvider) }
-    var tempApiKey by remember { mutableStateOf(initialApiKey) }
-    var tempBaseUrl by remember { mutableStateOf(initialBaseUrl) }
-    var tempModel by remember { mutableStateOf(initialModel) }
-    var tempPrompt by remember { mutableStateOf(initialPrompt) }
-    var tempTemp by remember { mutableFloatStateOf(initialTemp) }
-    var tempPenalty by remember { mutableFloatStateOf(initialPenalty) }
-    var tempTopP by remember { mutableFloatStateOf(initialTopP) }
-    var tempContextTokens by remember { mutableIntStateOf(initialContextTokens) }
-    var tempKvCache by remember { mutableStateOf(initialKvCache) }
-    var tempWebSearchEnabled by remember { mutableStateOf(initialWebSearchEnabled) }
-    var tempSearchApiUrl by remember { mutableStateOf(initialSearchApiUrl) }
-    var tempSearchApiKey by remember { mutableStateOf(initialSearchApiKey) }
-    var tempMaxRequestsPerMin by remember { mutableIntStateOf(initialMaxRequestsPerMin) }
-
-    var showApiKey by remember { mutableStateOf(false) }
-    var showAdvanced by remember { mutableStateOf(false) }
-    var testingConnection by remember { mutableStateOf(false) }
-    var testResult by remember { mutableStateOf<String?>(null) }
-    var availableModels by remember { mutableStateOf<List<String>>(emptyList()) }
-    var showSavePresetDialog by remember { mutableStateOf(false) }
-    var showClearConfirm by remember { mutableStateOf(false) }
-    var presetName by remember { mutableStateOf("") }
-
-    val presets by viewModel.aiPresets.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    val resources = LocalResources.current
-
-    // Local LLM observation
+    val aiProvider by viewModel.aiProvider.collectAsStateWithLifecycle()
+    val aiApiKey by viewModel.aiApiKey.collectAsStateWithLifecycle()
+    val aiBaseUrl by viewModel.aiBaseUrl.collectAsStateWithLifecycle()
+    val aiModelName by viewModel.aiModelName.collectAsStateWithLifecycle()
+    val aiSystemPrompt by viewModel.aiSystemPrompt.collectAsStateWithLifecycle()
+    val aiTemperature by viewModel.aiTemperature.collectAsStateWithLifecycle()
+    val aiPresencePenalty by viewModel.aiPresencePenalty.collectAsStateWithLifecycle()
+    val aiTopP by viewModel.aiTopP.collectAsStateWithLifecycle()
+    val aiContextTokens by viewModel.aiContextTokens.collectAsStateWithLifecycle()
+    val aiKvCache by viewModel.aiKvCache.collectAsStateWithLifecycle()
+    val presets by viewModel.aiPresets.collectAsStateWithLifecycle()
     val downloadedModels by viewModel.downloadedLocalModels.collectAsStateWithLifecycle()
     val activeModelId by viewModel.activeLocalLlmModelId.collectAsStateWithLifecycle(initialValue = viewModel.defaultLocalLlmModelId)
-    val isLlamaDownloading by viewModel.isLlamaInferenceDownloading.collectAsStateWithLifecycle()
-    val llamaProgress by viewModel.llamaInferenceDownloadProgress.collectAsStateWithLifecycle()
-    val downloadingModelId by viewModel.downloadingLocalModelId.collectAsStateWithLifecycle()
+    val isLocalActive = aiProvider.equals("Local", ignoreCase = true) || aiProvider.contains("Local", ignoreCase = true)
+    var showSavePresetDialog by remember { mutableStateOf(false) }
+    var presetName by remember { mutableStateOf("") }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(AppRadius.large),
-        title = {
-            Column {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.Tune,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(24.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = stringResource(R.string.config_title),
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    if (presets.isNotEmpty()) {
-                        var presetMenuExpanded by remember { mutableStateOf(false) }
-                        Box {
-                            IconButton(onClick = { presetMenuExpanded = true }, modifier = Modifier.size(36.dp)) {
-                                Icon(Icons.Default.BookmarkBorder, contentDescription = "Presets", tint = MaterialTheme.colorScheme.primary)
-                            }
-                            DropdownMenu(expanded = presetMenuExpanded, onDismissRequest = { presetMenuExpanded = false }) {
-                                Text(
-                                    stringResource(R.string.config_saved_presets),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                )
-                                HorizontalDivider()
-                                presets.forEach { p ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Column {
-                                                Text(p.name, fontWeight = FontWeight.SemiBold)
-                                                Text("${p.provider} · ${p.modelName}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
-                                            }
-                                        },
-                                        trailingIcon = {
-                                            IconButton(onClick = { viewModel.deleteAiPreset(p.id) }, modifier = Modifier.size(28.dp)) {
-                                                Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
-                                            }
-                                        },
-                                        onClick = {
-                                            tempProvider = p.provider
-                                            tempApiKey = p.apiKey ?: ""
-                                            tempBaseUrl = p.baseUrl
-                                            tempModel = p.modelName
-                                            tempPrompt = p.systemPrompt
-                                            tempTemp = p.temperature
-                                            tempPenalty = p.presencePenalty
-                                            tempTopP = p.topP ?: 1.0f
-                                            tempContextTokens = p.contextTokens ?: 2048
-                                            tempKvCache = p.useKvCache ?: true
-                                            selectedTab = if (p.provider == "Local" || p.provider == "Local (On-Device)") 0 else 1
-                                            presetMenuExpanded = false
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(12.dp))
-                TabRow(
-                    selectedTabIndex = selectedTab,
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                    contentColor = MaterialTheme.colorScheme.primary,
-                    indicator = { tabPositions ->
-                        TabRowDefaults.SecondaryIndicator(
-                            modifier = Modifier.tabIndicatorOffset(tabPositions[selectedTab]),
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                ) {
-                    Tab(
-                        selected = selectedTab == 0,
-                        onClick = {
-                            selectedTab = 0
-                            tempProvider = "Local"
-                            tempBaseUrl = "local"
-                            val activeModel = AvailableModels.ALL.firstOrNull { it.id.id == activeModelId } ?: AvailableModels.getDefault(context)
-                            tempModel = activeModel.name
-                        },
-                        text = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Memory, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(stringResource(R.string.config_tab_on_device), style = MaterialTheme.typography.labelLarge)
-                            }
-                        }
-                    )
-                    Tab(
-                        selected = selectedTab == 1,
-                        onClick = {
-                            selectedTab = 1
-                            if (tempProvider == "Local" || tempProvider == "Local (On-Device)") {
-                                tempProvider = "Gemini"
-                                tempBaseUrl = "https://generativelanguage.googleapis.com/v1beta/openai/"
-                                tempModel = "gemini-1.5-flash"
-                            }
-                        },
-                        text = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Cloud, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(stringResource(R.string.config_tab_cloud), style = MaterialTheme.typography.labelLarge)
-                            }
-                        }
-                    )
-                }
-            }
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .verticalScroll(rememberScrollState())
-                    .fillMaxWidth()
-            ) {
-                Spacer(modifier = Modifier.height(8.dp))
-
-                // Tab 0: On-Device (Private)
-                if (selectedTab == 0) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                Icons.Default.Shield,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = stringResource(R.string.config_privacy_banner),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    // Local Model Cards
-                    AvailableModels.ALL.forEach { modelInfo ->
-                        val isDownloaded = downloadedModels.contains(modelInfo.id.id)
-                        val isActive = (activeModelId == modelInfo.id.id) && (tempModel == modelInfo.name || tempModel.contains(modelInfo.name))
-                        val isCurrentlyDownloading = isLlamaDownloading && downloadingModelId == modelInfo.id.id
-
-                        Card(
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (isActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            border = if (isActive) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp)
-                                .clickable(enabled = isDownloaded) {
-                                    viewModel.setActiveLocalLlmModel(modelInfo.id)
-                                    tempModel = modelInfo.name
-                                    tempProvider = "Local"
-                                    tempBaseUrl = "local"
-                                }
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(
-                                                text = modelInfo.displayName,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false)
-                                            )
-                                            if (isActive) {
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Surface(
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    shape = RoundedCornerShape(6.dp)
-                                                ) {
-                                                    Text(
-                                                        text = stringResource(R.string.settings_badge_active),
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onPrimary,
-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                        maxLines = 1,
-                                                        softWrap = false
-                                                    )
-                                                }
-                                            }
-                                            if (modelInfo == AvailableModels.getDefault(context)) {
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Surface(
-                                                    color = MaterialTheme.colorScheme.secondaryContainer,
-                                                    shape = RoundedCornerShape(6.dp)
-                                                ) {
-                                                    Text(
-                                                        text = "Recommended",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                        maxLines = 1,
-                                                        softWrap = false
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        Text(
-                                            text = stringResource(R.string.settings_model_size_format, modelInfo.approximateSizeMb / 1000.0),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                                        )
-                                    }
-
-                                    if (isDownloaded) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            if (!isActive) {
-                                                FilledTonalButton(
-                                                    onClick = {
-                                                        viewModel.setActiveLocalLlmModel(modelInfo.id)
-                                                        tempModel = modelInfo.name
-                                                        tempProvider = "Local"
-                                                        tempBaseUrl = "local"
-                                                    },
-                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                                    modifier = Modifier.height(32.dp)
-                                                ) {
-                                                    Text(stringResource(R.string.settings_use_model), style = MaterialTheme.typography.labelSmall)
-                                                }
-                                                Spacer(modifier = Modifier.width(4.dp))
-                                            }
-                                            IconButton(
-                                                onClick = { viewModel.deleteLlamaInferenceModel(modelInfo.id) },
-                                                modifier = Modifier.size(32.dp)
-                                            ) {
-                                                Icon(
-                                                    Icons.Default.DeleteOutline,
-                                                    contentDescription = "Delete",
-                                                    tint = MaterialTheme.colorScheme.error,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            }
-                                        }
-                                    } else if (isCurrentlyDownloading) {
-                                        Text(
-                                            "${(llamaProgress * 100).toInt()}%",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    } else {
-                                        Button(
-                                            onClick = { viewModel.downloadLlamaInferenceModel(modelInfo.id) },
-                                            enabled = !isLlamaDownloading,
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                            modifier = Modifier.height(32.dp)
-                                        ) {
-                                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(14.dp))
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(stringResource(R.string.settings_button_download_model), style = MaterialTheme.typography.labelSmall)
-                                        }
-                                    }
-                                }
-
-                                if (isCurrentlyDownloading) {
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    LinearProgressIndicator(
-                                        progress = { llamaProgress },
-                                        modifier = Modifier.fillMaxWidth().height(4.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    // Tab 1: Cloud AI
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                Icons.Default.CloudQueue,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = stringResource(R.string.config_cloud_banner),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    // Provider Chips
-                    val cloudProviders = remember { listOf("Gemini", "Claude", "OpenAI", "DeepSeek", "Ollama", "Custom") }
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        cloudProviders.forEach { p ->
-                            FilterChip(
-                                selected = tempProvider == p,
-                                onClick = {
-                                    tempProvider = p
-                                    when (p) {
-                                        "Gemini" -> {
-                                            tempBaseUrl = "https://generativelanguage.googleapis.com/v1beta/openai/"
-                                            tempModel = "gemini-1.5-flash"
-                                        }
-                                        "Claude" -> {
-                                            tempBaseUrl = "https://api.anthropic.com/v1/"
-                                            tempModel = "claude-3-5-sonnet-20241022"
-                                        }
-                                        "OpenAI" -> {
-                                            tempBaseUrl = "https://api.openai.com/v1/"
-                                            tempModel = "gpt-4o-mini"
-                                        }
-                                        "DeepSeek" -> {
-                                            tempBaseUrl = "https://api.deepseek.com/v1/"
-                                            tempModel = "deepseek-chat"
-                                        }
-                                        "Ollama" -> {
-                                            tempBaseUrl = "http://10.0.2.2:11434/"
-                                            tempModel = "llama3.2"
-                                        }
-                                    }
-                                },
-                                label = { Text(p, style = MaterialTheme.typography.labelSmall) }
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    // API Key Field (if not Ollama)
-                    if (tempProvider != "Ollama") {
-                        OutlinedTextField(
-                            value = tempApiKey,
-                            onValueChange = { tempApiKey = it },
-                            label = { Text(stringResource(R.string.config_api_key_label)) },
-                            visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
-                            trailingIcon = {
-                                IconButton(onClick = { showApiKey = !showApiKey }) {
-                                    Icon(
-                                        if (showApiKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            textStyle = MaterialTheme.typography.bodyMedium
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                    }
-
-                    // Model Name & Test Connection
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = tempModel,
-                            onValueChange = { tempModel = it },
-                            label = { Text(stringResource(R.string.config_model_name_label)) },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                            textStyle = MaterialTheme.typography.bodyMedium
-                        )
-                        OutlinedButton(
-                            onClick = {
-                                scope.launch {
-                                    testingConnection = true
-                                    testResult = resources.getString(R.string.config_status_connecting)
-                                    try {
-                                        val models = viewModel.testAiConnection(tempBaseUrl, tempProvider, tempApiKey)
-                                        availableModels = models
-                                        testResult = resources.getString(R.string.config_status_success)
-                                    } catch (e: Exception) {
-                                        testResult = resources.getString(R.string.config_status_error)
-                                    } finally {
-                                        testingConnection = false
-                                    }
-                                }
-                            },
-                            enabled = !testingConnection,
-                            modifier = Modifier.height(54.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp)
-                        ) {
-                            if (testingConnection) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            } else {
-                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(stringResource(R.string.config_desc_test), style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                    }
-
-                    if (testResult != null) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = testResult!!,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (testResult == stringResource(R.string.config_status_success)) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-                        )
-                    }
-
-                    if (availableModels.isNotEmpty()) {
-                        var mExpanded by remember { mutableStateOf(false) }
-                        Box(modifier = Modifier.padding(top = 4.dp)) {
-                            TextButton(onClick = { mExpanded = true }) {
-                                Text(stringResource(R.string.config_detected_models), style = MaterialTheme.typography.labelSmall)
-                            }
-                            DropdownMenu(expanded = mExpanded, onDismissRequest = { mExpanded = false }) {
-                                availableModels.forEach { m ->
-                                    DropdownMenuItem(text = { Text(m, style = MaterialTheme.typography.bodyMedium) }, onClick = {
-                                        tempModel = m
-                                        mExpanded = false
-                                    })
-                                }
-                            }
-                        }
-                    }
-
-                    // Base URL (shown for Custom, Ollama, or LM Studio)
-                    if (tempProvider == "Custom" || tempProvider == "Ollama" || tempProvider == "LM Studio") {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        OutlinedTextField(
-                            value = tempBaseUrl,
-                            onValueChange = { tempBaseUrl = it },
-                            label = { Text(stringResource(R.string.config_base_url_label)) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            textStyle = MaterialTheme.typography.bodyMedium
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                Spacer(modifier = Modifier.height(12.dp))
-
-                // Response Style (Visual & Intuitive)
-                Text(
-                    text = stringResource(R.string.config_response_style),
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-
-                val isPrecise = tempTemp <= 0.35f
-                val isBalanced = tempTemp > 0.35f && tempTemp <= 0.95f
-                val isCreative = tempTemp > 0.95f
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    listOf(
-                        Triple(stringResource(R.string.config_style_precise), stringResource(R.string.config_style_precise_desc), isPrecise),
-                        Triple(stringResource(R.string.config_style_balanced), stringResource(R.string.config_style_balanced_desc), isBalanced),
-                        Triple(stringResource(R.string.config_style_creative), stringResource(R.string.config_style_creative_desc), isCreative)
-                    ).forEachIndexed { idx, (title, desc, selected) ->
-                        Card(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable {
-                                    when (idx) {
-                                        0 -> { tempTemp = 0.2f; tempTopP = 0.8f }
-                                        1 -> { tempTemp = 0.7f; tempTopP = 0.95f }
-                                        2 -> { tempTemp = 1.2f; tempTopP = 1.0f }
-                                    }
-                                },
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer
-                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                            ),
-                            border = if (selected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Text(
-                                    text = title,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = desc,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                // Collapsible Advanced Tuning Accordion
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(10.dp)) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showAdvanced = !showAdvanced },
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    Icons.Default.Tune,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Column {
-                                    Text(
-                                        stringResource(R.string.config_advanced_accordion),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Text(
-                                        stringResource(R.string.config_advanced_accordion_desc),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                                    )
-                                }
-                            }
-                            Icon(
-                                if (showAdvanced) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        AnimatedVisibility(visible = showAdvanced) {
-                            Column(modifier = Modifier.padding(top = 10.dp)) {
-                                OutlinedTextField(
-                                    value = tempPrompt,
-                                    onValueChange = { tempPrompt = it },
-                                    label = { Text(stringResource(R.string.config_system_prompt_label)) },
-                                    placeholder = { Text("Custom system instructions...") },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    minLines = 2,
-                                    maxLines = 4,
-                                    textStyle = MaterialTheme.typography.bodySmall
-                                )
-
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Text(
-                                    stringResource(R.string.config_temperature_label, String.format(Locale.US, "%.2f", tempTemp)),
-                                    style = MaterialTheme.typography.labelMedium
-                                )
-                                Slider(value = tempTemp, onValueChange = { tempTemp = it }, valueRange = 0f..2f, steps = 40)
-
-                                Text(
-                                    stringResource(R.string.config_top_p_label, String.format(Locale.US, "%.2f", tempTopP)),
-                                    style = MaterialTheme.typography.labelMedium
-                                )
-                                Slider(value = tempTopP, onValueChange = { tempTopP = it }, valueRange = 0.1f..1.0f, steps = 9)
-
-                                Text(
-                                    stringResource(R.string.config_presence_penalty_label, String.format(Locale.US, "%.1f", tempPenalty)),
-                                    style = MaterialTheme.typography.labelMedium
-                                )
-                                Slider(value = tempPenalty, onValueChange = { tempPenalty = it }, valueRange = -2f..2f, steps = 40)
-
-                                Text(
-                                    stringResource(R.string.config_context_tokens_label, tempContextTokens),
-                                    style = MaterialTheme.typography.labelMedium
-                                )
-                                Slider(
-                                    value = tempContextTokens.toFloat(),
-                                    onValueChange = { tempContextTokens = it.toInt() },
-                                    valueRange = 512f..32768f,
-                                    steps = 62
-                                )
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(stringResource(R.string.config_kv_cache_label), style = MaterialTheme.typography.labelMedium)
-                                        Text(stringResource(R.string.config_kv_cache_hint), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
-                                    }
-                                    Switch(checked = tempKvCache, onCheckedChange = { tempKvCache = it })
-                                }
-
-                                Spacer(modifier = Modifier.height(8.dp))
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(stringResource(R.string.config_web_search_enable_label), style = MaterialTheme.typography.labelMedium)
-                                        Text(stringResource(R.string.config_web_search_hint), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
-                                    }
-                                    Switch(checked = tempWebSearchEnabled, onCheckedChange = { tempWebSearchEnabled = it })
-                                }
-
-                                if (tempWebSearchEnabled) {
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    OutlinedTextField(
-                                        value = tempSearchApiUrl,
-                                        onValueChange = { tempSearchApiUrl = it },
-                                        label = { Text(stringResource(R.string.config_search_api_url_label)) },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth(),
-                                        textStyle = MaterialTheme.typography.bodySmall
-                                    )
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    OutlinedTextField(
-                                        value = tempSearchApiKey,
-                                        onValueChange = { tempSearchApiKey = it },
-                                        label = { Text(stringResource(R.string.config_search_api_key_label)) },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth(),
-                                        textStyle = MaterialTheme.typography.bodySmall,
-                                        visualTransformation = PasswordVisualTransformation()
-                                    )
-                                }
-
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    stringResource(R.string.config_max_requests_label, if (tempMaxRequestsPerMin <= 0) stringResource(R.string.config_unlimited) else tempMaxRequestsPerMin.toString()),
-                                    style = MaterialTheme.typography.labelMedium
-                                )
-                                Slider(
-                                    value = tempMaxRequestsPerMin.toFloat(),
-                                    onValueChange = { tempMaxRequestsPerMin = it.toInt() },
-                                    valueRange = 0f..60f,
-                                    steps = 60
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = AppSpacing.lg)
+                .padding(bottom = AppSpacing.xl)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(AppSpacing.md)
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    OutlinedButton(
-                        onClick = { showSavePresetDialog = true },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Text(stringResource(R.string.config_save_preset_button), style = MaterialTheme.typography.labelSmall)
-                    }
-                    TextButton(
-                        onClick = { showClearConfirm = true },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Text(stringResource(R.string.config_clear_button), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
-                    }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Tune, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(AppSpacing.sm))
+                    Text("AI Quick Switcher", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TextButton(onClick = onDismiss) {
-                        Text(stringResource(R.string.config_cancel_button), style = MaterialTheme.typography.labelMedium)
+                TextButton(onClick = { showSavePresetDialog = true }) {
+                    Icon(Icons.Default.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Save Preset", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+
+            // On-Device vs Cloud toggle
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
+                FilterChip(
+                    selected = isLocalActive,
+                    onClick = { viewModel.switchToLocalAi() },
+                    label = { Text(stringResource(R.string.config_tab_on_device)) },
+                    leadingIcon = { Icon(Icons.Default.Memory, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    modifier = Modifier.weight(1f)
+                )
+                FilterChip(
+                    selected = !isLocalActive,
+                    onClick = { viewModel.switchToCloudAi() },
+                    label = { Text(stringResource(R.string.config_tab_cloud)) },
+                    leadingIcon = { Icon(Icons.Default.Cloud, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            // Downloaded local model picker (when local mode active)
+            if (isLocalActive) {
+                val installed = AvailableModels.ALL.filter { downloadedModels.contains(it.id.id) }
+                if (installed.isNotEmpty()) {
+                    Text("On-Device Models", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        installed.forEach { modelInfo ->
+                            val selected = activeModelId == modelInfo.id.id
+                            Surface(
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                shape = RoundedCornerShape(10.dp),
+                                border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        viewModel.setActiveLocalLlmModel(modelInfo.id)
+                                        viewModel.updateAiConfig(
+                                            "Local", "", "local", modelInfo.name, aiSystemPrompt,
+                                            aiTemperature, aiPresencePenalty, aiTopP, aiContextTokens, aiKvCache
+                                        )
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            modelInfo.displayName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                        if (modelInfo.hardwareHint.isNotBlank()) {
+                                            Text(
+                                                text = modelInfo.hardwareHint,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+                                            )
+                                        }
+                                    }
+                                    if (selected) {
+                                        Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
                     }
-                    Button(
+                } else {
+                    Text(
+                        "No local models downloaded yet. Open All AI & Model Settings to download one.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                    )
+                }
+            } else {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "$aiProvider · $aiModelName",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    )
+                }
+            }
+
+            // Response Style 3-pill selector
+            Text(stringResource(R.string.config_response_style), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+            val isPrecise = aiTemperature <= 0.35f
+            val isBalanced = aiTemperature > 0.35f && aiTemperature <= 0.95f
+            val isCreative = aiTemperature > 0.95f
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(AppSpacing.sm)) {
+                listOf(
+                    Triple(stringResource(R.string.config_style_precise), isPrecise, 0.2f to 0.8f),
+                    Triple(stringResource(R.string.config_style_balanced), isBalanced, 0.7f to 0.95f),
+                    Triple(stringResource(R.string.config_style_creative), isCreative, 1.2f to 1.0f)
+                ).forEach { (label, selected, params) ->
+                    FilterChip(
+                        selected = selected,
                         onClick = {
                             viewModel.updateAiConfig(
-                                tempProvider, tempApiKey, tempBaseUrl, tempModel, tempPrompt,
-                                tempTemp, tempPenalty, tempTopP, tempContextTokens, tempKvCache
+                                aiProvider, aiApiKey, aiBaseUrl, aiModelName, aiSystemPrompt,
+                                params.first, aiPresencePenalty, params.second, aiContextTokens, aiKvCache
                             )
-                            viewModel.saveWebSearchConfig(tempWebSearchEnabled, tempSearchApiUrl, tempSearchApiKey)
-                            viewModel.saveMaxRequestsPerMin(tempMaxRequestsPerMin)
-                            onDismiss()
+                        },
+                        label = { Text(label, maxLines = 1) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            // Saved Presets
+            if (presets.isNotEmpty()) {
+                Text(stringResource(R.string.config_saved_presets), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    presets.forEach { preset ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    viewModel.loadAiPreset(preset)
+                                    onDismiss()
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(preset.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                    Text("${preset.provider} · ${preset.modelName}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                                }
+                                IconButton(onClick = { viewModel.deleteAiPreset(preset.id) }, modifier = Modifier.size(32.dp)) {
+                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Delete preset", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+                                }
+                            }
                         }
-                    ) {
-                        Text(stringResource(R.string.config_save_button), style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
-        },
-        dismissButton = null
-    )
 
-    if (showClearConfirm) {
-        AlertDialog(
-            onDismissRequest = { showClearConfirm = false },
-            shape = RoundedCornerShape(16.dp),
-            title = { Text(stringResource(R.string.config_clear_title)) },
-            text = { Text(stringResource(R.string.config_clear_message)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    tempProvider = "Local"
-                    tempApiKey = ""
-                    tempBaseUrl = "local"
-                    val activeModel = AvailableModels.ALL.firstOrNull { it.id.id == activeModelId } ?: AvailableModels.getDefault(context)
-                    tempModel = activeModel.name
-                    tempPrompt = ""
-                    tempTemp = 0.7f
-                    tempPenalty = 0.0f
-                    tempTopP = 0.95f
-                    tempContextTokens = 4096
-                    tempKvCache = true
-                    selectedTab = 0
-                    showClearConfirm = false
-                }) { Text(stringResource(R.string.config_clear_button), color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showClearConfirm = false }) { Text(stringResource(R.string.config_cancel_button)) }
+            if (onOpenAllSettings != null) {
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onOpenAllSettings()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("All AI & Model Settings →")
+                }
             }
-        )
+        }
     }
 
     if (showSavePresetDialog) {
         AlertDialog(
             onDismissRequest = { showSavePresetDialog = false },
-            shape = RoundedCornerShape(16.dp),
             title = { Text(stringResource(R.string.config_save_preset_title)) },
             text = {
                 OutlinedTextField(
@@ -1819,19 +1202,7 @@ fun AiConfigDialog(
             confirmButton = {
                 TextButton(onClick = {
                     if (presetName.isNotBlank()) {
-                        viewModel.saveAiPreset(
-                            name = presetName,
-                            provider = tempProvider,
-                            apiKey = tempApiKey,
-                            baseUrl = tempBaseUrl,
-                            modelName = tempModel,
-                            systemPrompt = tempPrompt,
-                            temperature = tempTemp,
-                            presencePenalty = tempPenalty,
-                            topP = tempTopP,
-                            contextTokens = tempContextTokens,
-                            useKvCache = tempKvCache
-                        )
+                        viewModel.saveAiPreset(name = presetName.trim())
                         presetName = ""
                         showSavePresetDialog = false
                     }
@@ -2188,20 +1559,8 @@ fun ChatBubble(
                                                 style = MaterialTheme.typography.labelSmall,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.widthIn(max = 100.dp)
+                                                modifier = Modifier.widthIn(max = 120.dp)
                                             )
-                                            val sourceLabel = when (source.source) {
-                                                "graph" -> " [graph]"
-                                                "embedding" -> " [embed]"
-                                                else -> " [search]"
-                                            }
-                                            if (sourceLabel.isNotEmpty()) {
-                                                Text(
-                                                    text = sourceLabel,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.outline
-                                                )
-                                            }
                                             if (source.retrievalReasons.isNotEmpty() || source.concepts.isNotEmpty()) {
                                                 Spacer(modifier = Modifier.width(2.dp))
                                                 Icon(
@@ -2300,8 +1659,9 @@ fun ChatBubble(
                                 val uniqueCitations = grounded.citations.distinctBy { it.chunkId }
                                 uniqueCitations.forEachIndexed { idx, citation ->
                                     val excerpt = footerExcerpts.firstOrNull { it.chunkId == citation.chunkId }?.quoteText
+                                    val cleanSourceTitle = citation.sourceId.removePrefix("note_").noteDisplayTitle()
                                     val label = buildString {
-                                        append("cite-${idx + 1} · ${citation.sourceId}")
+                                        append("[${idx + 1}] $cleanSourceTitle")
                                         if (!excerpt.isNullOrBlank()) {
                                             append(" · \"${excerpt.take(40)}${if (excerpt.length > 40) "..." else ""}\"")
                                         }
@@ -2412,7 +1772,7 @@ fun ChatBubble(
                                     ?: (if (footer.sourceId.isNotBlank() && footer.sourceId != "NOTE") footer.sourceId.removePrefix("note_").noteDisplayTitle() else null)
                                     ?: footer.chunkId.removePrefix("note_").noteDisplayTitle()
                                 val label = buildString {
-                                    append("cite-$citeNum · $noteTitle")
+                                    append("[$citeNum] $noteTitle")
                                     if (!footer.quoteText.isNullOrBlank()) {
                                         append(" · \"${footer.quoteText.take(40)}${if (footer.quoteText.length > 40) "..." else ""}\"")
                                     }

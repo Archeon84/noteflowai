@@ -32,6 +32,7 @@ class MemoryRepository(
     private val conflictDao: ConflictDao = db.conflictDao()
     private val statusDao: ProcessingStatusDao = db.processingStatusDao()
     private val entityDao: EntityDao = db.entityDao()
+    private val vectorDao: VectorEmbeddingDao = db.vectorEmbeddingDao()
 
     suspend fun insert(memoryObject: MemoryObject) = withContext(Dispatchers.IO) {
         dao.insert(memoryObject)
@@ -140,6 +141,7 @@ class MemoryRepository(
             citationDao.clearAll()
             conflictDao.clearAll()
             statusDao.clearAll()
+            vectorDao.clearAll()
         }
     }
 
@@ -213,7 +215,26 @@ class MemoryRepository(
             conflictDao.deleteBySourceSegmentId(escapeLike(segmentId))
         }
         statusDao.deleteBySourceId(sourceId)
+        vectorDao.deleteBySourceId(sourceId)
         // Segments last.
         segmentDao.deleteBySourceId(sourceId)
     }
+
+    /**
+     * Re-key all derived memory, segment, timeline, processing-status, and raw-capture
+     * rows when a note or recording is renamed so confirmed memories survive renames.
+     */
+    suspend fun renameSourceTx(oldSourceId: String, newSourceId: String) =
+        withContext(Dispatchers.IO) {
+            if (oldSourceId == newSourceId) return@withContext
+            val rawCaptureDao = db.rawCaptureDao()
+            db.withTransaction {
+                segmentDao.renameSource(oldSourceId, newSourceId)
+                dao.renameSource(oldSourceId, newSourceId)
+                timelineDao.renameSource(oldSourceId, newSourceId)
+                statusDao.renameSource(oldSourceId, newSourceId)
+                rawCaptureDao.renameSource(oldSourceId, newSourceId)
+                vectorDao.renameSource(oldSourceId, newSourceId)
+            }
+        }
 }

@@ -17,12 +17,12 @@ import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material.icons.filled.HorizontalRule
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Title
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -121,7 +121,7 @@ object MarkdownFormatter {
         }
 
         val newText = text.substring(0, ls) + newPrefix + body + text.substring(le)
-        val cursorOffset = (pos - ls) - oldPrefix.length + newPrefix.length
+        val cursorOffset = ls + ((pos - ls) - oldPrefix.length + newPrefix.length).coerceAtLeast(0)
         return Pair(newText, TextRange(cursorOffset.coerceIn(0, newText.length)))
     }
 
@@ -284,7 +284,7 @@ fun MarkdownFormattingToolbar(
         Row(
             modifier = Modifier
                 .horizontalScroll(rememberScrollState())
-                .height(44.dp)
+                .height(48.dp)
                 .padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -374,7 +374,7 @@ private fun FormatButton(
 
 @Composable
 private fun FormatDivider() {
-    HorizontalDivider(
+    VerticalDivider(
         modifier = Modifier
             .height(24.dp)
             .padding(horizontal = 4.dp),

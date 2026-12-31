@@ -77,6 +77,19 @@ class HybridRetriever(
          * outranking gate-verified evidence.
          */
         private const val UNSEGMENTED_PENALTY = 0.7f
+        private const val ONE_DAY_MS = 86_400_000L
+
+        /**
+         * Exponential recency decay in `[0.15f, 1.0f]` with a 45-day half-life scale.
+         */
+        internal fun computeRecencyBoost(
+            timestampMs: Long,
+            nowMs: Long = System.currentTimeMillis()
+        ): Float {
+            if (timestampMs <= 0L) return 0.5f
+            val ageDays = ((nowMs - timestampMs).coerceAtLeast(0L)).toDouble() / ONE_DAY_MS.toDouble()
+            return kotlin.math.exp(-ageDays / 45.0).toFloat().coerceIn(0.15f, 1.0f)
+        }
     }
 
     /**
@@ -108,7 +121,7 @@ class HybridRetriever(
                 )
                 QueryIntent.CHANGE_ANALYSIS -> RetrievalOutcome(finishIntent(retrieveChangeAnalysis(plan)))
                 QueryIntent.CONFLICT_ANALYSIS -> RetrievalOutcome(
-                    retrieveConflicts(plan, embeddingQuery, embeddingEnabled, embeddingModel, provider, apiKey, baseUrl, localOnly)
+                    finishIntent(retrieveConflicts(plan, embeddingQuery, embeddingEnabled, embeddingModel, provider, apiKey, baseUrl, localOnly))
                 )
                 QueryIntent.SOURCE_SUMMARY -> RetrievalOutcome(
                     finishIntent(retrieveSourceSummary(plan, embeddingQuery, embeddingEnabled, embeddingModel, provider, apiKey, baseUrl, localOnly))
@@ -164,19 +177,28 @@ class HybridRetriever(
         }
         val segments = segmentsByIds(decisionIds)
 
+        val topicQuery = extractTopicQuery(plan.queryText)
         for ((rank, decision) in decisions.withIndex()) {
             val segment = segments[decision.sourceSegmentId]
+            val text = buildString {
+                append(decision.statement)
+                decision.reason?.let { append(". Reason: $it") }
+            }
+            val baseScore = decision.confidence * 1.5f
+            val score = if (topicQuery.isNotEmpty()) {
+                val rel = computeSegmentRelevance(topicQuery, text)
+                if (rel > 0f) baseScore + rel * 0.4f else baseScore * 0.5f
+            } else {
+                baseScore
+            }
             results.add(
                 RetrievalResult(
                     sourceSegmentId = decision.sourceSegmentId,
                     memoryObjectId = decision.id,
                     sourceId = segment?.sourceId ?: decision.sourceSegmentId,
-                    text = buildString {
-                        append(decision.statement)
-                        decision.reason?.let { append(". Reason: $it") }
-                    },
+                    text = text,
                     sourceType = segment?.sourceType,
-                    score = decision.confidence * 1.5f, // Boost confirmed decisions
+                    score = score,
                     rank = rank,
                     startMs = segment?.startMs,
                     endMs = segment?.endMs,
@@ -230,21 +252,32 @@ class HybridRetriever(
         val allCommitments = (active + overdue).distinctBy { it.id }
 
         val segments = segmentsByIds(allCommitments.map { it.sourceSegmentId })
+        val dateFmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+        val topicQuery = extractTopicQuery(plan.queryText)
         for ((rank, commitment) in allCommitments.withIndex()) {
             val segment = segments[commitment.sourceSegmentId]
             val isOverdue = commitment.status.name == "OVERDUE"
+            val formattedDue = commitment.dueAt?.let { dateFmt.format(java.util.Date(it)) }
+            val text = buildString {
+                append(commitment.action)
+                commitment.ownerText?.let { append(" (Owner: $it)") }
+                formattedDue?.let { append(" (Due: $it)") }
+            }
+            val baseScore = commitment.confidence * if (isOverdue) 1.4f else 1.2f
+            val score = if (topicQuery.isNotEmpty()) {
+                val rel = computeSegmentRelevance(topicQuery, text)
+                if (rel > 0f) baseScore + rel * 0.4f else baseScore * 0.5f
+            } else {
+                baseScore
+            }
             results.add(
                 RetrievalResult(
                     sourceSegmentId = commitment.sourceSegmentId,
                     memoryObjectId = commitment.id,
                     sourceId = segment?.sourceId ?: commitment.sourceSegmentId,
-                    text = buildString {
-                        append(commitment.action)
-                        commitment.ownerText?.let { append(" (Owner: $it)") }
-                        commitment.dueAt?.let { append(" (Due: $it)") }
-                    },
+                    text = text,
                     sourceType = segment?.sourceType,
-                    score = commitment.confidence * if (isOverdue) 1.4f else 1.2f,
+                    score = score,
                     rank = rank,
                     startMs = segment?.startMs,
                     endMs = segment?.endMs,
@@ -253,7 +286,7 @@ class HybridRetriever(
                         "type" to "commitment",
                         "status" to commitment.status.name,
                         "owner" to (commitment.ownerText ?: ""),
-                        "dueAt" to (commitment.dueAt?.toString() ?: ""),
+                        "dueAt" to (formattedDue ?: ""),
                         "isOverdue" to isOverdue.toString()
                     )
                 )
@@ -486,18 +519,35 @@ class HybridRetriever(
             return retrieveGeneral(plan, embeddingQuery, embeddingEnabled, embeddingModel, provider, apiKey, baseUrl, localOnly).results
         }
 
-        val results = mutableListOf<RetrievalResult>()
-        for ((rank, conflict) in conflicts.withIndex()) {
-            val segmentIds = runCatching {
-                com.google.gson.Gson().fromJson(conflict.sourceSegmentIds, Array<String>::class.java)?.toList() ?: emptyList()
+        val gson = com.google.gson.Gson()
+        val parsedConflictSegIds = conflicts.map { conflict ->
+            conflict to runCatching {
+                gson.fromJson(conflict.sourceSegmentIds, Array<String>::class.java)?.toList() ?: emptyList()
             }.getOrDefault(emptyList())
+        }
+        val allSegIds = parsedConflictSegIds.flatMap { it.second }.distinct()
+        val segmentMap = segmentsByIds(allSegIds)
+
+        val results = mutableListOf<RetrievalResult>()
+        for ((rank, pair) in parsedConflictSegIds.withIndex()) {
+            val (conflict, segmentIds) = pair
             val representativeSegmentId = segmentIds.firstOrNull() ?: continue
-            val segment = segmentsByIds(listOf(representativeSegmentId))[representativeSegmentId]
+            val segment = segmentMap[representativeSegmentId]
+            val excerpts = segmentIds.mapNotNull { segmentMap[it]?.text?.trim()?.take(180)?.takeIf { t -> t.isNotEmpty() } }
+                .distinct()
+                .take(2)
+            val text = if (excerpts.size >= 2) {
+                "Conflict (${conflict.conflictType}): \"${excerpts[0]}\" vs \"${excerpts[1]}\""
+            } else if (excerpts.size == 1) {
+                "Conflict (${conflict.conflictType}): \"${excerpts[0]}\""
+            } else {
+                "Conflict (${conflict.conflictType}): sources differ on this point."
+            }
             results.add(
                 RetrievalResult(
                     sourceSegmentId = representativeSegmentId,
                     sourceId = segment?.sourceId ?: representativeSegmentId,
-                    text = "Conflict (${conflict.conflictType}): sources differ on this point.",
+                    text = text,
                     sourceType = segment?.sourceType,
                     score = conflict.confidence * 1.1f,
                     rank = rank,
@@ -755,7 +805,11 @@ class HybridRetriever(
         val effectiveConfig = adaptiveStore?.resolveConfig(plan.intent, retrievalConfig) ?: retrievalConfig
         val unsegmentedKeys = allowedUnsegmentedSources.map { "note_$it" }.toSet()
         val (normalized, loneKeys) = normalize(prunedResults)
-        val fused = fuse(normalized, loneKeys, unsegmentedKeys, effectiveConfig)
+        val segTimestampsById = segmentCandidates.associate {
+            it.id to (it.updatedAt.takeIf { ts -> ts > 0L } ?: it.createdAt)
+        }
+        val withSignals = applyBoostSignals(normalized, loneKeys, plan, segTimestampsById, effectiveConfig)
+        val fused = fuse(withSignals, loneKeys, unsegmentedKeys, effectiveConfig)
 
         // 8. Threshold rejection + rerank (move the surviving list by fused score).
         val above = fused.filter { it.score >= effectiveConfig.minimumScore }
@@ -1035,11 +1089,11 @@ class HybridRetriever(
         val q = queryText.lowercase(java.util.Locale.ROOT).trim()
         val s = segmentText.lowercase(java.util.Locale.ROOT)
         if (q.isEmpty() || s.isEmpty()) return 0.0f
-        val rawTokens = q.split(Regex("[^a-z0-9]+")).filter { it.isNotBlank() }
+        val rawTokens = UnicodeTokenizer.tokenizeUnicodeAndCjk(q, minLatinLen = 1, filterStopWords = false)
         if (rawTokens.isEmpty()) return 0.0f
         val tokens = rawTokens.filter { !StopWords.contains(it) }.ifEmpty { rawTokens }
 
-        val segmentTokens = s.split(Regex("[^a-z0-9]+")).filter { it.isNotBlank() }.toSet()
+        val segmentTokens = UnicodeTokenizer.tokenizeUnicodeAndCjk(s, minLatinLen = 1, filterStopWords = false).toSet()
         if (segmentTokens.isEmpty()) return 0.0f
 
         val matchedCount = tokens.count { token ->
@@ -1049,8 +1103,13 @@ class HybridRetriever(
         if (matchedCount == 0) return 0.0f
 
         val tokenCoverage = matchedCount.toFloat() / tokens.size
-        val exactPhrase = tokens.size > 1 &&
-            Regex("\\b" + tokens.joinToString("[\\s\\p{Punct}]+") { Regex.escape(it) } + "\\b").containsMatchIn(s)
+        val hasCjkQuery = q.any(UnicodeTokenizer::isCjkChar)
+        val exactPhrase = if (hasCjkQuery) {
+            q.length >= 2 && s.contains(q)
+        } else {
+            tokens.size > 1 &&
+                Regex("\\b" + tokens.joinToString("[\\s\\p{Punct}]+") { Regex.escape(it) } + "\\b").containsMatchIn(s)
+        }
         val singleTokenExact = tokens.size == 1 && matchedCount == 1
 
         val exactBonus = when {
@@ -1075,6 +1134,45 @@ class HybridRetriever(
      * with no comparative support) are scaled by [LONE_CANDIDATE_FACTOR] so they
      * cannot clear the threshold on normalization inflation alone.
      */
+    private fun applyBoostSignals(
+        normalized: List<RetrievalResult>,
+        loneKeys: Set<String>,
+        plan: QueryPlan,
+        segmentTimestamps: Map<String, Long>,
+        config: RetrievalConfig
+    ): List<RetrievalResult> {
+        if (normalized.isEmpty()) return normalized
+        val entityHints = plan.entities.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+        val useEntityBoost = entityHints.isNotEmpty() && config.entityWeight > 0f
+
+        val candidateTimestamps = normalized.mapNotNull { r ->
+            val ts = segmentTimestamps[r.sourceSegmentId]?.takeIf { it > 0L }
+                ?: r.metadata?.get("timestamp")?.toLongOrNull()?.takeIf { it > 0L }
+            ts?.let { r.sourceSegmentId to it }
+        }.toMap()
+        val tsValues = candidateTimestamps.values
+        val hasSpread = config.recencyWeight > 0f &&
+            tsValues.distinct().size >= 2 &&
+            (tsValues.max() - tsValues.min()) > ONE_DAY_MS
+        val nowMs = System.currentTimeMillis()
+
+        if (!useEntityBoost && !hasSpread) return normalized
+
+        return normalized.map { r ->
+            val entityBoost = if (useEntityBoost) {
+                val haystack = "${r.sourceId} ${r.text}".lowercase()
+                if (entityHints.any { haystack.contains(it) }) 1.0f else 0.0f
+            } else r.entityBoost
+
+            val primaryScore = maxOf(r.bm25Score ?: 0f, r.vectorScore ?: 0f)
+            val recencyBoost = if (hasSpread && r.sourceSegmentId !in loneKeys && primaryScore >= 0.35f) {
+                candidateTimestamps[r.sourceSegmentId]?.let { computeRecencyBoost(it, nowMs) }
+            } else r.recencyBoost
+
+            r.copy(entityBoost = entityBoost, recencyBoost = recencyBoost)
+        }
+    }
+
     private fun fuse(
         ranked: List<RetrievalResult>,
         loneKeys: Set<String> = emptySet(),
@@ -1150,6 +1248,18 @@ class HybridRetriever(
             .sortedByDescending { it.second.rrfScore }
             .take(RRF_MERGED_MAX)
             .map { it.first to it.second }
+    }
+
+    private fun extractTopicQuery(queryText: String): String {
+        val generic = setOf(
+            "all", "list", "show", "get", "my", "our", "me", "what", "which", "any",
+            "decision", "decisions", "decided", "commitment", "commitments", "task", "tasks",
+            "action", "actions", "item", "items", "todo", "todos", "due", "overdue", "open",
+            "active", "pending", "promise", "promises", "change", "changes", "changed", "timeline"
+        )
+        return UnicodeTokenizer.tokenizeUnicodeAndCjk(queryText, minLatinLen = 2, filterStopWords = true)
+            .filter { it !in generic }
+            .joinToString(" ")
     }
 
     private fun Float?.orZero(): Float = this ?: 0f

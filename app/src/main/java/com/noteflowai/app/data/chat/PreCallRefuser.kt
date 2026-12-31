@@ -56,8 +56,10 @@ class PreCallRefuser(
             )
         }
 
-        // T3: Conflicting sources
+        // T3: Conflicting sources scoped to the retrieved evidence for this turn
+        val retrievedSourceIds = retrievalResults.map { it.sourceId }.toSet()
         val conflicts = conflictDetector.findConflicts(maxResults = 3)
+            .filter { it.noteA in retrievedSourceIds || it.noteB in retrievedSourceIds }
         if (conflicts.isNotEmpty()) {
             val count = conflicts.size
             return PreCallDecision.REFUSE(
